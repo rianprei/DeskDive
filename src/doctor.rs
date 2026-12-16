@@ -2,7 +2,7 @@
 use std::{
     collections::BTreeSet,
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
@@ -90,14 +90,58 @@ async fn executable(command: &mut Command) -> bool {
     matches!(timeout(Duration::from_secs(3), probe).await, Ok(Ok(status)) if status.success())
 }
 
-async fn worker(report: &mut Report, name: &str, minor: u8, modules: &str) {
-    let directory = format!("engine/{name}/.venv");
-    // Installed binaries must never probe paths on the build machine.
-    let python = Path::new(&directory).join(if cfg!(windows) {
+/// Captured output for probes whose answer is text, under the same 3 s bound.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+async fn stdout_of(command: &mut Command) -> Option<String> {
+    let probe = command
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    match timeout(Duration::from_secs(3), probe).await {
+        Ok(Ok(output)) if output.status.success() => {
+            Some(String::from_utf8_lossy(&output.stdout).into_owned())
+        }
+        _ => None,
+    }
+}
+
+/// One definition of a worker interpreter, so a check and the hint beside it
+/// cannot disagree about where the virtualenv lives.
+fn venv_python(directory: &str) -> PathBuf {
+    Path::new(directory).join(if cfg!(windows) {
         "Scripts/python.exe"
     } else {
         "bin/python"
-    });
+    })
+}
+
+/// Grounder ships a script rather than a module and shares the VLX environment.
+fn grounder_hint() -> String {
+    format!(
+        "{} engine/grounder/serve.py --model Qwen/Qwen3.5-4B",
+        venv_python("engine/vlx/.venv").display()
+    )
+}
+
+fn dexter_hint() -> String {
+    format!(
+        "cd engine/dexter; {} -m deskdive_dexter --model-dir <model dir> --device cuda:0",
+        venv_python("engine/dexter/.venv").display()
+    )
+}
+
+fn vlx_hint() -> String {
+    format!(
+        "cd engine/vlx; {} -m deskdive_vlx --model-dir <model dir> --device cuda:0",
+        venv_python("engine/vlx/.venv").display()
+    )
+}
+
+async fn worker(report: &mut Report, name: &str, minor: u8, modules: &str) {
+    let directory = format!("engine/{name}/.venv");
+    // Installed binaries must never probe paths on the build machine.
+    let python = venv_python(&directory);
     // Do not import CUDA or load weights in the diagnostic process.
     let check = format!(
         "import sys, importlib.util as u; sys.exit(0 if sys.version_info[:2] == (3,{minor}) and all(u.find_spec(m) for m in '{modules}'.split()) else 1)"
@@ -629,8 +673,81 @@ pub async fn run_with_options(
         report.check("Desktop", false, message, fix);
     }
     models(&mut report, config, store, all_routes).await?;
+    gpu(&mut report).await;
     report.print(json)?;
     Ok(())
+}
+
+/// The display adapter class lists every installed adapter with its provider,
+/// which is more reliable than guessing a driver service name per vendor.
+#[cfg(target_os = "windows")]
+async fn other_gpu() -> Option<&'static str> {
+    let text = stdout_of(Command::new("reg").args([
+        "query",
+        r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}",
+        "/s",
+        "/v",
+        "ProviderName",
+    ]))
+    .await?;
+    let providers = provider_names(&text);
+    if providers
+        .iter()
+        .any(|p| p.contains("Advanced Micro Devices"))
+    {
+        Some("AMD GPU")
+    } else if providers.iter().any(|p| p.contains("Intel")) {
+        Some("Intel GPU")
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn other_gpu() -> Option<&'static str> {
+    Path::new("/sys/module/amdgpu")
+        .exists()
+        .then_some("AMD GPU")
+}
+
+#[cfg(target_os = "macos")]
+async fn other_gpu() -> Option<&'static str> {
+    Some("Apple graphics")
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn provider_names(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| line.split_once("REG_SZ"))
+        .map(|(_, value)| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect()
+}
+
+/// An AMD-only machine is not a broken install: the CUDA worker packs are
+/// optional and every core path runs without them.
+async fn gpu(report: &mut Report) {
+    if executable(Command::new("nvidia-smi").arg("-L")).await {
+        report.check("GPU", true, "NVIDIA driver detected", "");
+        return;
+    }
+    if let Some(vendor) = other_gpu().await {
+        report.check(
+            "GPU",
+            true,
+            format!("{vendor} detected (no NVIDIA driver, CUDA worker packs unavailable)"),
+            "",
+        );
+        return;
+    }
+    let fix = if cfg!(windows) {
+        "Start-Process https://www.nvidia.com/drivers/"
+    } else if cfg!(target_os = "macos") {
+        "deskdive run --text-only"
+    } else {
+        "xdg-open https://www.nvidia.com/drivers/"
+    };
+    report.check("GPU", false, "no NVIDIA or AMD driver detected", fix);
 }
 
 pub async fn run(
@@ -689,7 +806,7 @@ pub async fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::{DISPLAY_FIX, desktop_error_fix};
+    use super::*;
 
     #[test]
     fn gnome_masked_root_error_avoids_xvfb_suggestion() {
@@ -697,5 +814,50 @@ mod tests {
         assert!(!masked.contains("xvfb-run"));
         assert!(masked.contains("--session wayland"));
         assert_eq!(desktop_error_fix("display vanished"), DISPLAY_FIX);
+    }
+
+    #[test]
+    fn venv_python_matches_the_platform_layout() {
+        let expected = if cfg!(windows) {
+            "Scripts/python.exe"
+        } else {
+            "bin/python"
+        };
+        assert_eq!(
+            venv_python("engine/dexter/.venv"),
+            Path::new("engine/dexter/.venv").join(expected)
+        );
+    }
+
+    #[test]
+    fn worker_hints_name_the_platform_interpreter_without_posix_shell_syntax() {
+        let dexter = venv_python("engine/dexter/.venv").display().to_string();
+        let vlx = venv_python("engine/vlx/.venv").display().to_string();
+
+        assert!(dexter_hint().contains(&dexter));
+        assert!(vlx_hint().contains(&vlx));
+        // Grounder runs from the VLX environment and has no venv of its own.
+        assert!(grounder_hint().contains(&vlx));
+
+        for hint in [dexter_hint(), vlx_hint(), grounder_hint()] {
+            assert!(!hint.contains("&&"));
+            assert!(!hint.contains("$DEXTER_MODEL_DIR"));
+            assert!(!hint.contains("$VLX_MODEL_DIR"));
+        }
+    }
+
+    #[test]
+    fn provider_names_reads_only_the_registry_values() {
+        let output = r"
+HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000
+    ProviderName    REG_SZ    Advanced Micro Devices, Inc.
+
+HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0001
+    ProviderName    REG_SZ    Microsoft
+";
+        assert_eq!(
+            provider_names(output),
+            ["Advanced Micro Devices, Inc.", "Microsoft"]
+        );
     }
 }
