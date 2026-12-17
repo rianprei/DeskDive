@@ -124,8 +124,10 @@ fn mouse_at(
 }
 
 pub(super) fn move_to(x: i32, y: i32) -> Result<(), DesktopError> {
-    // Keep the thread in the same physical coordinate space for the metrics
-    // lookup and SendInput, including when a Tokio worker changes between moves.
+    // SendInput maps absolute coordinates through the calling thread's DPI
+    // awareness. Measure and send in the same physical-pixel context, or
+    // layouts that mix scale factors land off target, even on other monitors.
+    // Keep the guard across both calls, including when a Tokio worker changes.
     let pixels = PhysicalPixels::enter().map_err(backend)?;
     let bounds = pixels.workspace().map_err(backend)?;
     mouse(
