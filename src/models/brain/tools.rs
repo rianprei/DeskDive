@@ -823,7 +823,7 @@ pub fn valid_point(p: NormPoint) -> bool {
     (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y)
 }
 
-fn validated(update: Update) -> Result<Update, ModelError> {
+pub(crate) fn validated(update: Update) -> Result<Update, ModelError> {
     ControlValidation::update(&update).map_err(|error| match error {
         ControlError::InvalidRequest(reason) => invalid(reason),
         other => invalid(other.to_string()),

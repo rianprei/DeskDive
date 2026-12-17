@@ -19,6 +19,7 @@ use crate::{
         Assessment, Host, HostError, HostObservation, IpcHost, LocalHost, Rejection, ReviewId,
         SubmissionOutcome,
     },
+    models::{ModelError, brain},
     overlay::OverlayShape,
     ui_copy::ERR_MCP_BLOCKED,
 };
@@ -557,6 +558,12 @@ async fn call(
             )
         }
     };
+    // Apply the limits a model tool call gets (scroll ticks, click count,
+    // normalized points, overlay sizes) before anything reaches the owner.
+    let update = brain::validated(update).map_err(|err| match err {
+        ModelError::Protocol(reason) => error(-32602, reason),
+        other => error(-32602, other.to_string()),
+    })?;
     let outcome = match endpoint
         .host
         .submit(Some(GrantOwner::Mcp), header, update)
