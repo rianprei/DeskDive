@@ -188,4 +188,6 @@ pub trait Host: Send + Sync {
     fn resume(&self) -> BoxFuture<'_, Result<(), HostError>>;
     fn stop(&self) -> BoxFuture<'_, Result<(), HostError>>;
     fn reset_session(&self) -> BoxFuture<'_, Result<SessionResetOutcome, HostError>>;
+    /// Command typed in the HUD for the MCP client, if one is waiting. Takes it.
+    fn take_command(&self) -> BoxFuture<'_, Result<Option<String>, HostError>>;
 }

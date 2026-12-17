@@ -172,6 +172,17 @@ impl Host for IpcHost {
         Box::pin(self.command(IpcRequest::Stop).map_ok(drop))
     }
 
+    fn take_command(&self) -> BoxFuture<'_, Result<Option<String>, HostError>> {
+        Box::pin(async move {
+            match self.request(IpcRequest::TakeCommand).await? {
+                IpcResponse::Command { command } => Ok(command),
+                _ => Err(HostError::Unavailable(
+                    "Unexpected IPC command response".into(),
+                )),
+            }
+        })
+    }
+
     fn reset_session(&self) -> BoxFuture<'_, Result<SessionResetOutcome, HostError>> {
         Box::pin(async move {
             match self.request(IpcRequest::ResetSession).await? {

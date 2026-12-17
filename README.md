@@ -152,6 +152,32 @@ Complete methodology, Decider benchmarks, and platform notes live in [docs/bench
 
 ## Documentation and community
 
+<<<<<<< HEAD
 - **Guides**: [Architecture](docs/architecture.md) · [Configuration (`v1` &amp; `v0.3` migration)](docs/configuration.md) · [CLI, TUI &amp; ACP](docs/cli-and-tui.md) · [Benchmarks &amp; notes](docs/benchmarks.md) · [macOS](docs/macos.md) · [Wayland &amp; X11](docs/wayland.md)
 - **Web &amp; AI index**: [Website](https://lymvista.github.io/DeskDive/) · [v0.4.0 Architecture Note (6 languages)](https://lymvista.github.io/DeskDive/notes/v0-4-architecture/) · [`llms.txt`](https://lymvista.github.io/DeskDive/llms.txt) · [`SKILL.md`](skills/deskdive/SKILL.md)
 - **Community &amp; governance**: [Discussions](https://github.com/lymvista/DeskDive/discussions) · [CONTRIBUTING.md](CONTRIBUTING.md) · [GOVERNANCE.md](GOVERNANCE.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [SECURITY.md](SECURITY.md) · [Code signing policy](SECURITY.md#code-signing-policy) · [NOTICE](NOTICE) · [`MIT`](LICENSE-MIT) OR [`Apache-2.0`](LICENSE-APACHE)
+=======
+**What is DeskDive?**
+DeskDive is a native Rust open-source alternative to OpenAI Skydive that streams screen frames and voice or text commands to AI models you choose. It ships as a single 16.3 MB binary with click-through screen overlays, physical cursor takeover, and an MCP stdio server.
+
+**Which AI models can I use with DeskDive?**
+DeskDive supports DeepSeek (`deepseek-chat` fast or low reasoning), Google Gemini 4 Live, OpenAI-compatible or local Whisper STT (`openai-transcribe` / `openai-stt`, keyless on custom endpoints), local Ollama instances, OpenAI-compatible HTTP endpoints, and custom routing gateways, plus optional RTX 4090 CUDA workers for Dexter-1-0.8B and VLX-Decide-1.0-2B.
+
+**Does DeskDive require macOS or a ChatGPT Pro subscription?**
+No. While OpenAI Skydive requires the macOS ChatGPT desktop app and a ChatGPT Pro or Business Premium subscription, DeskDive ships standalone v0.2.0 builds for Linux, Windows, and macOS and uses whichever API key or local model you configure in `~/.config/deskdive/env` or TOML.
+
+**How fast is DeskDive?**
+On an i9-14900KF and RTX 4090 running Linux X11, 1080p screen capture takes `5.74 ms` p50, OS window-focus checks take `2.3 us`, full 20-step GUI control loops run at `49.32 ms` per step (~20 actions/sec), Dexter-1-0.8B pointer steps run in `24.83 ms` (~40 steps/sec), and HUD `Stop` acknowledgement completes in `10.74 ms`.
+
+**How does DeskDive handle safety and MCP integration?**
+Moving the physical mouse past the deadband or pressing any key pauses execution immediately, pressing `Escape` twice or clicking `Stop` halts the session, and destructive actions freeze in `Reviewing` until you physically click `Confirm` on the local desktop overlay (MCP calls cannot clear `Reviewing`). In `deskdive mcp`, a command typed in the HUD is kept for the client: `session_status` includes `hud_command`, and `session_take_command` returns it and clears it. The HUD does not send that command to DeskDive's own brain. Run `deskdive mcp --print-config` or point your coding agent at [`skills/deskdive/SKILL.md`](skills/deskdive/SKILL.md) to connect Claude Code, Codex, Cursor, or OpenCode without changing existing provider configs.
+
+---
+
+## Docs, security, and license
+
+- Website & comparison page: [lymvista.github.io/DeskDive](https://lymvista.github.io/DeskDive/) · [AI crawler index `llms.txt`](llms.txt)
+- Upstream protocol & model credits: [NOTICE](NOTICE) · [THIRD_PARTY_LICENSES/](THIRD_PARTY_LICENSES)
+- Contributing & vulnerability reporting: [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md)
+- License: Dual-licensed under [`MIT`](LICENSE-MIT) OR [`Apache-2.0`](LICENSE-APACHE).
+>>>>>>> 1866986 (fix(mcp): hand HUD commands to the MCP client)

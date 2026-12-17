@@ -138,6 +138,10 @@ impl Host for LocalHost {
         Box::pin(async move { Ok(self.control.stop().await?) })
     }
 
+    fn take_command(&self) -> BoxFuture<'_, Result<Option<String>, HostError>> {
+        Box::pin(async move { Ok(self.control.take_command().await?) })
+    }
+
     fn reset_session(&self) -> BoxFuture<'_, Result<SessionResetOutcome, HostError>> {
         Box::pin(async move {
             Ok(self

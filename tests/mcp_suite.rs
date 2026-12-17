@@ -57,12 +57,13 @@ async fn handshake_and_tool_discovery_are_one_frame_per_request_and_silent_for_n
     assert!(replies[0]["result"]["capabilities"]["tools"].is_object());
     assert_eq!(replies[1]["id"], 42);
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 7);
     for name in [
         "desktop_observe",
         "desktop_act",
         "overlay_annotate",
         "session_status",
+        "session_take_command",
         "session_resume",
         "session_stop",
     ] {
@@ -793,6 +794,7 @@ async fn invalid_capture_constraints_never_default_to_an_unscoped_screenshot() {
 }
 
 #[tokio::test]
+
 async fn invalid_roi_on_another_monitor_keeps_the_last_visible_action_frame() {
     let display = |id: &str, x| MonitorInfo {
         id: id.into(),
@@ -1179,4 +1181,88 @@ async fn desktop_act_applies_the_same_action_limits_as_model_tool_calls() {
         io.applied.lock().unwrap().as_slice(),
         [(_, Primitive::Scroll { delta: -20, .. })]
     ));
+}
+
+#[tokio::test]
+async fn hud_handoff_keeps_the_typed_command_for_the_mcp_host() {
+    let io = Arc::new(Harness::default());
+    let mut handoff = config();
+    handoff.hud_handoff = true;
+    let control = deskdive::control::start_control(
+        handoff,
+        io.clone(),
+        io.clone(),
+        Some(io.clone()),
+        deskdive::models::ModelBundle {
+            speech: io.clone(),
+            brain: io.clone(),
+            motor: io.clone(),
+            verify: io.clone(),
+            decider: Arc::new(deskdive::models::NoopDecider),
+            capabilities: io.capabilities,
+        },
+    )
+    .await
+    .unwrap();
+    io.hud.push(deskdive::overlay::OverlayEvent::BeginEdit);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if control.status().await.unwrap().state == SessionState::Editing {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("edit did not start");
+    io.hud.push(deskdive::overlay::OverlayEvent::SubmitCommand(
+        "open Files".into(),
+    ));
+    let status = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let status = control.status().await.unwrap();
+            if status.hud_command.as_deref() == Some("open Files") {
+                break status;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("handoff did not store the command");
+    assert_eq!(status.state, SessionState::Ready);
+    assert!(io.brain_inputs.lock().unwrap().is_empty());
+    let replies = exchange(
+        &control,
+        &[
+            call(1, "session_take_command", json!({})),
+            call(2, "session_take_command", json!({})),
+            call(3, "session_status", json!({})),
+        ],
+    )
+    .await;
+    assert_eq!(
+        replies[0]["result"]["structuredContent"]["command"],
+        "open Files"
+    );
+    assert!(replies[1]["result"]["structuredContent"]["command"].is_null());
+    assert!(replies[2]["result"]["structuredContent"]["hud_command"].is_null());
+    control.stop().await.unwrap();
+    control.begin_edit().await.unwrap();
+    io.hud.push(deskdive::overlay::OverlayEvent::SubmitCommand(
+        "open Files again".into(),
+    ));
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if control.status().await.unwrap().hud_command.as_deref() == Some("open Files again") {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("a command after Stop was not kept");
+    assert_eq!(
+        control.take_command().await.unwrap().as_deref(),
+        Some("open Files again")
+    );
 }

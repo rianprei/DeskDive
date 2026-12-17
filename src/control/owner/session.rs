@@ -122,10 +122,24 @@ impl Owner {
 
     pub(super) async fn begin_edit(&mut self) -> Result<(), ControlError> {
         self.require_monitor()?;
-        if matches!(self.status.state, Terminated | Paused) {
+        // Stop ends automation. In an MCP session the HUD field is how the user
+        // asks the client for the next step, so editing stays available.
+        if matches!(self.status.state, Terminated | Paused)
+            && !(self.config.hud_handoff && self.status.state == Terminated)
+        {
             return Err(ControlError::Blocked(self.status.state));
         }
         self.interrupt(Editing).await
+    }
+
+    /// Keep a HUD command for the MCP host. DeskDive's own brain stays closed.
+    pub(super) async fn hand_off(&mut self, text: String) {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.status.hud_command = Some(text);
+        let _ = self.resume().await;
     }
 
     pub(super) async fn resume(&mut self) -> Result<(), ControlError> {

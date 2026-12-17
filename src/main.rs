@@ -307,8 +307,14 @@ async fn launch(
     } else {
         None
     };
+    // `deskdive mcp` is driven by the client: a command typed in the HUD is
+    // stored for that client instead of opening DeskDive's own brain.
+    let control_config = control::ControlConfig {
+        hud_handoff: mcp,
+        ..control::ControlConfig::from(&app)
+    };
     let control = ControlHandle::start_with_runtime(
-        control::ControlConfig::from(&app),
+        control_config,
         desktop.clone(),
         overlay.clone(),
         audio,
@@ -418,6 +424,7 @@ impl LocalDaemonProcess {
                     .map(|()| ExitStatusCode::SigInt)
             }
         };
+
         tokio::select! {
             res = &mut task => {
                 res.map_err(io::Error::other)??;
@@ -835,6 +842,7 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
         return tui::run_with_session(&config_path, hud, requested_session, &ipc, &ledger).await;
     }
     match cli.command {
+
         Some(Command::Daemon(DaemonCommand::Status)) => {
             let ipc = LocalIpcClient::connect_default();
             let value = ipc_output(ipc.request(IpcRequest::Status).await).map_err(|code| {
@@ -881,6 +889,7 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
             print_result(&value, cli.json)?;
             return Ok(());
         }
+
         _ => {}
     }
     if matches!(

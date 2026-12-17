@@ -56,6 +56,8 @@ pub enum IpcRequest {
     Resume,
     Stop,
     ResetSession,
+    /// Read and clear the command the user typed in the HUD for the MCP client.
+    TakeCommand,
     UpdateSettings(RuntimeSettingsPatch),
     ReplayHistory {
         session_id: Uuid,
@@ -116,6 +118,10 @@ pub enum IpcResponse {
     },
     Settings(RuntimeSettings),
     Reset(SessionResetOutcome),
+    Command {
+        #[serde(default)]
+        command: Option<String>,
+    },
     Memory {
         profile: MemoryProfileId,
         revision: MemoryRevision,

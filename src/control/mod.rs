@@ -386,6 +386,10 @@ pub struct ControlStatus {
     pub execution_epoch: ExecutionEpoch,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant_owner: Option<GrantOwner>,
+    /// Text submitted in the HUD during an MCP session. The client reads it
+    /// with `session_take_command`. Absent when nothing is waiting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hud_command: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -409,6 +413,8 @@ pub struct ControlConfig {
     pub review_timeout: Duration,
     pub model_timeout: Duration,
     pub capture: CaptureRequest,
+    /// MCP host mode: a HUD command is stored for the host instead of opening the brain.
+    pub hud_handoff: bool,
 }
 
 const DOUBLE_ESCAPE_WINDOW: Duration = Duration::from_millis(350);
@@ -452,6 +458,7 @@ impl From<&crate::config::ControlSettings> for ControlConfig {
                 monitor_id: settings.monitor_id.clone(),
                 ..Default::default()
             },
+            hud_handoff: false,
         }
     }
 }
@@ -536,6 +543,7 @@ enum Control {
         Reply<Result<GrantLease, GrantOwner>>,
     ),
     ReleaseGrant(GrantId, Option<Reply<()>>),
+    TakeCommand(Reply<Option<String>>),
 }
 
 enum Request {
@@ -812,6 +820,11 @@ impl ControlHandle {
 
     pub async fn reload_memory(&self) -> Result<(), ControlError> {
         ask(&self.controls, Control::ReloadMemory).await
+    }
+
+    /// Text the user submitted in the HUD for the MCP host, if any. Takes it.
+    pub async fn take_command(&self) -> Result<Option<String>, ControlError> {
+        ask(&self.controls, Control::TakeCommand).await
     }
 
     pub async fn stop(&self) -> Result<(), ControlError> {

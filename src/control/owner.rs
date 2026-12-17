@@ -133,6 +133,7 @@ pub(super) struct Owner {
     dialogue: Option<Dialogue>,
     speech: Option<Microphone>,
     playback: Option<BoxFuture<'static, Result<(), AudioError>>>,
+
     runtime: ControlRuntime,
     muted: bool,
     authority: authority::Authority,
@@ -159,6 +160,7 @@ impl Owner {
         models: ModelBundle,
         runtime: ControlRuntime,
     ) -> Self {
+
         let events = broadcast::channel(256).0;
         // A bound session meter checks each route at dispatch, including its FreeLocal exemption.
         let brain_limit = config
@@ -204,8 +206,10 @@ impl Owner {
                 next_seq: 1,
                 state: Ready,
                 review_id: None,
+
                 execution_epoch: ExecutionEpoch(1),
                 grant_owner: None,
+                hud_command: None,
             },
             token: CancellationToken::new(),
             job: None,
@@ -242,6 +246,7 @@ impl Owner {
             dialogue: None,
             speech: None,
             playback: None,
+
             runtime,
             muted: false,
             authority: authority::Authority::new(),
@@ -555,6 +560,10 @@ impl Owner {
             Control::Resume(reply) => {
                 let _ = reply.send(self.resume().await);
             }
+            Control::TakeCommand(reply) => {
+                let taken = self.status.hud_command.take();
+                let _ = reply.send(Ok(taken));
+            }
             Control::Interrupt(envelope, update, reply) => {
                 let destination = Destination {
                     caller: Some(reply),
@@ -667,6 +676,10 @@ impl Owner {
             OverlayEvent::SubmitCommand(text) => {
                 // Only an explicit commit from the local editor can resume editing.
                 if self.status.state == Editing {
+                    if self.config.hud_handoff {
+                        self.hand_off(text).await;
+                        return;
+                    }
                     match self.resume().await {
                         Ok(()) => self.command(CommandOrigin::LocalText, text, None).await,
                         Err(error) => self.report_error(error),
@@ -747,6 +760,7 @@ impl Owner {
             let _ = self.interrupt(Paused).await;
         }
     }
+
 
     pub(super) fn refresh_local_panel(&self) {
         if !self.runtime.handle_panel_locally {

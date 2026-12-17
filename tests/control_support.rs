@@ -88,6 +88,7 @@ pub fn config() -> ControlConfig {
         review_timeout: Duration::from_secs(10),
         model_timeout: Duration::from_secs(30),
         capture: CaptureRequest::default(),
+        hud_handoff: false,
         ..Default::default()
     }
 }
