@@ -513,6 +513,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn virtual_screen_pixels_round_trip_through_sendinput() {
+        let origin = -2560;
+        for extent in [1_u32, 1920, 2560 + 3840] {
+            for offset in 0..extent {
+                let axis = absolute(origin + offset as i32, origin, extent).unwrap();
+                assert_eq!((axis as u32 * extent) >> 16, offset);
+            }
+            assert!(absolute(origin - 1, origin, extent).is_err());
+            assert!(absolute(origin + extent as i32, origin, extent).is_err());
+        }
+    }
+
+    #[test]
+    fn negative_origin_mixed_scale_layout_maps_physical_pixels() {
+        // Physical rectangles for a 125% monitor left of the primary, the
+        // 100% primary, and a 150% monitor to its right. Scale factors never
+        // enter SendInput coordinates: the virtual desktop is physical pixels.
+        let bounds = Rect {
+            x: -2400,
+            y: -300,
+            width: 2400 + 2560 + 2560,
+            height: 1740,
+        };
+        let monitors = [
+            Rect {
+                x: -2400,
+                y: -300,
+                width: 2400,
+                height: 1500,
+            },
+            Rect {
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1440,
+            },
+            Rect {
+                x: 2560,
+                y: 0,
+                width: 2560,
+                height: 1440,
+            },
+        ];
+        for monitor in monitors {
+            let points = [
+                (monitor.x, monitor.y),
+                (
+                    monitor.x + monitor.width as i32 - 1,
+                    monitor.y + monitor.height as i32 - 1,
+                ),
+                (
+                    monitor.x + monitor.width as i32 / 2,
+                    monitor.y + monitor.height as i32 / 2,
+                ),
+            ];
+            for (x, y) in points {
+                let axis_x = absolute(x, bounds.x, bounds.width).unwrap();
+                let axis_y = absolute(y, bounds.y, bounds.height).unwrap();
+                assert_eq!((axis_x as u32 * bounds.width) >> 16, (x - bounds.x) as u32);
+                assert_eq!((axis_y as u32 * bounds.height) >> 16, (y - bounds.y) as u32);
+            }
+        }
+    }
+
+    #[test]
     fn injected_flags_and_own_marker_each_identify_synthetic_events() {
         assert_eq!(source(0, LLMHF_INJECTED, MARKER), InputSource::Synthetic);
         assert_eq!(
