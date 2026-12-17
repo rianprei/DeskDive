@@ -103,6 +103,19 @@ hud_scale = 1.0
 # endpoint = "ws://127.0.0.1:8765/ws"
 # model = "SteelmanLabs/Dexter-1-0.8B"
 
+# Local Ollama needs no key. Ollama Cloud (endpoint https://ollama.com)
+# reads OLLAMA_API_KEY unless api_key_env names another variable.
+# [profiles.ollama]
+# adapter = "ollama"
+# model = "qwen3.5:4b"
+# endpoint = "http://127.0.0.1:11434"
+#
+# [profiles.ollama_cloud]
+# adapter = "ollama"
+# model = "gpt-oss:120b"
+# endpoint = "https://ollama.com"
+
+
 # Local VLX / SystemOne decider & verifier:
 # [providers.vlx]
 # kind = "systemone"
