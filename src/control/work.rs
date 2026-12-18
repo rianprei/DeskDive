@@ -586,7 +586,7 @@ impl Work {
                         };
                         (receipt, None)
                     }
-                    name @ ("open_url" | "launch_app") => {
+                    name @ ("open_url" | "launch_app" | "open_folder") => {
                         self.wait(native::launch(name, &target)).await?;
                         if name == "launch_app" {
                             // Without a predicate the OS verifier can never confirm a
@@ -617,7 +617,12 @@ impl Work {
                             Err(reason) => return Ok(ResultMsg::Failed(reason)),
                         }
                     }
-                    _ => return Ok(ResultMsg::Failed("Unsupported semantic action".into())),
+                    other => {
+                        tracing::warn!("Unsupported semantic action {other:?}");
+                        return Ok(ResultMsg::Failed(
+                            "Unsupported semantic action. Use launch_app, open_folder, open_url, focus_window or clipboard_paste".into(),
+                        ));
+                    }
                 }
             }
             Update::Ready(Action::Key { chord }) => {
