@@ -273,6 +273,8 @@ pub(super) fn acts_on_desktop(update: &Update) -> bool {
             | Action::Drag { .. }
             | Action::Scroll { .. }
             | Action::Key { .. }
+            | Action::Hold { .. }
+            | Action::Look { .. }
             | Action::Text(_) => true,
             Action::Inspect { .. }
             | Action::Wait(_)
@@ -363,6 +365,7 @@ pub(super) fn summary(update: &Update) -> String {
         Update::Block(block) => format!("Run {} steps", block.steps().len()),
         Update::Ready(Action::Key { chord }) => chord.join("+"),
         Update::Ready(Action::Wait(delay)) => format!("Wait {} ms", delay.as_millis()),
+        Update::Ready(Action::Hold { chord, ms }) => format!("Hold {} {ms}ms", chord.join("+")),
         Update::Ready(Action::Text(text)) => format!("Type {text}"),
         Update::Ready(Action::Click {
             target: Target::Query(label),

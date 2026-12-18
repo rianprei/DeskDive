@@ -116,6 +116,18 @@ impl ControlValidation {
                     "chord must contain nonblank key names",
                 )
             }
+            Action::Hold { chord, ms } => {
+                require(!chord.is_empty(), "Empty hold chord")?;
+                require(
+                    chord.iter().all(|key| !key.trim().is_empty()),
+                    "hold chord must contain nonblank key names",
+                )?;
+                require(
+                    (1..=30_000).contains(ms),
+                    "hold ms must be an integer in [1,30000]",
+                )
+            }
+            Action::Look { .. } => Ok(()),
             Action::Text(text) => require(!text.is_empty(), "Text must not be empty"),
             Action::Circle { center, radius_px } => circle(*center, *radius_px),
             Action::Box { bounds } => rectangle(*bounds),

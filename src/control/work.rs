@@ -623,6 +623,12 @@ impl Work {
             Update::Ready(Action::Key { chord }) => {
                 (self.apply(&before, Primitive::Key { chord }).await?, None)
             }
+            Update::Ready(Action::Hold { chord, ms }) => {
+                (self.apply(&before, Primitive::Hold { chord, ms }).await?, None)
+            }
+            Update::Ready(Action::Look { dx, dy }) => {
+                (self.apply(&before, Primitive::Look { dx, dy }).await?, None)
+            }
             Update::Ready(Action::Text(text)) => {
                 (self.apply(&before, Primitive::Text(text)).await?, None)
             }

@@ -44,6 +44,9 @@ struct Slot {
     pointer: Option<PointerState>,
 }
 
+/// Upper bound for a single `Hold`, so a stuck input can't outlive a turn.
+const MAX_HOLD_MS: u32 = 30_000;
+
 pub(super) trait Driver: Clone + Send + Sync + 'static {
     fn core(&self) -> &DesktopCore;
     fn monitors(&self) -> Result<Vec<MonitorInfo>, DesktopError>;
@@ -51,6 +54,11 @@ pub(super) trait Driver: Clone + Send + Sync + 'static {
     fn active_window(&self) -> Result<Option<WindowInfo>, DesktopError>;
     fn pointer(&self) -> Result<Option<(i32, i32, bool, bool)>, DesktopError>;
     fn move_to(&self, x: i32, y: i32) -> Result<(), DesktopError>;
+    fn move_by(&self, _dx: i32, _dy: i32) -> Result<(), DesktopError> {
+        Err(DesktopError::Unavailable(
+            "relative pointer motion is not supported on this platform".into(),
+        ))
+    }
     fn button(&self, button: MouseButton, pressed: bool) -> Result<(), DesktopError>;
     fn click_count(&self, _count: u8) {}
     fn wheel(&self, delta: i32) -> Result<(), DesktopError>;
@@ -113,6 +121,17 @@ pub(super) enum Held {
 }
 
 impl Held {
+    /// Mouse buttons are addressed in a chord as `mouse_left`, `mouse_right`
+    /// and `mouse_middle` (also `lmb`, `rmb`, `mmb`); anything else is a key.
+    fn parse(name: &str) -> Self {
+        match name.to_ascii_lowercase().as_str() {
+            "mouse_left" | "lmb" => Self::Button(MouseButton::Left),
+            "mouse_right" | "rmb" => Self::Button(MouseButton::Right),
+            "mouse_middle" | "mmb" => Self::Button(MouseButton::Middle),
+            _ => Self::Key(name.to_owned()),
+        }
+    }
+
     fn send(&self, driver: &impl Driver, down: bool) -> Result<(), DesktopError> {
         match self {
             Self::Button(b) => driver.button(*b, down),
@@ -522,6 +541,33 @@ impl<D: Driver> Action<'_, D> {
                 for key in chord.iter().rev() {
                     self.set(Held::Key(key.clone()), false)?;
                 }
+            }
+            Primitive::Hold { chord, ms } => {
+                if chord.is_empty() || chord.iter().any(String::is_empty) {
+                    return Err(DesktopError::InvalidInput("chord".into()));
+                }
+                if !(1..=MAX_HOLD_MS).contains(ms) {
+                    return Err(DesktopError::InvalidInput(format!(
+                        "hold ms must be in [1,{MAX_HOLD_MS}]"
+                    )));
+                }
+                for key in chord {
+                    self.set(Held::parse(key), true)?;
+                    tokio::task::yield_now().await;
+                }
+                // Cancellation or physical input aborts the wait; the
+                // caller's error path releases everything still held.
+                let wait = self
+                    .wait_until(Instant::now() + Duration::from_millis(u64::from(*ms)))
+                    .await;
+                for key in chord.iter().rev() {
+                    self.set(Held::parse(key), false)?;
+                }
+                wait?;
+            }
+            Primitive::Look { dx, dy } => {
+                self.check()?;
+                self.driver.move_by(*dx, *dy)?;
             }
             Primitive::Text(text) => {
                 tokio::select! {
