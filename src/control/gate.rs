@@ -102,6 +102,15 @@ pub(super) struct RepeatGuard {
 
 impl RepeatGuard {
     pub(super) fn blocks(&mut self, update: &Update) -> bool {
+        // Games legitimately repeat the same hold (walk, mine) or camera turn
+        // many times in a row; those never count toward a stuck-loop streak.
+        if matches!(
+            update,
+            Update::Ready(Action::Hold { .. } | Action::Look { .. })
+        ) {
+            self.reset();
+            return false;
+        }
         if self
             .last
             .as_ref()
@@ -628,6 +637,23 @@ mod tests {
             button,
             count,
         })
+    }
+
+    #[test]
+    fn repeated_holds_and_looks_are_never_blocked() {
+        let mut guard = RepeatGuard::default();
+        let hold = Update::Ready(Action::Hold {
+            chord: vec!["w".into()],
+            ms: 2000,
+        });
+        let look = Update::Ready(Action::Look { dx: 300, dy: 0 });
+        for _ in 0..10 {
+            assert!(!guard.blocks(&hold));
+            assert!(!guard.blocks(&look));
+        }
+        for _ in 0..10 {
+            assert!(!guard.blocks(&hold));
+        }
     }
 
     #[test]
