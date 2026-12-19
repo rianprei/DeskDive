@@ -442,12 +442,15 @@ impl Work {
                 None,
             ));
         }
-        if matches!(update, Update::Ready(Action::Inspect { target: None })) {
+        if let Update::Ready(Action::Inspect {
+            target: None,
+            region,
+        }) = &update
+        {
+            let mut request = self.capture_request.clone();
+            request.region = *region;
             let started_at = Instant::now();
-            let observation_id = self
-                .capture(self.capture_request.clone())
-                .await?
-                .observation_id;
+            let observation_id = self.capture(request).await?.observation_id;
             return Ok(executed(
                 Receipt {
                     observation_id,
@@ -809,6 +812,7 @@ fn scope(observation: &Observation, request: &CaptureRequest) -> Option<CaptureR
         monitor_id: Some(focus.id.clone()),
         // Keep a caller's bound: scoping must not enlarge the frame.
         max_size: request.max_size.or(Some(CAPTURE_LIMIT)),
+        region: request.region,
     })
 }
 
