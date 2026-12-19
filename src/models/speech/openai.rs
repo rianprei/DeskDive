@@ -18,6 +18,32 @@ use crate::models::exchange::{
     usage::Billing,
 };
 
+impl ProfileConfig {
+    pub(crate) fn transcription_hint(&self) -> Result<Option<&str>, ModelError> {
+        let Some(language) = self.transcription_language.as_deref() else {
+            return Ok(None);
+        };
+        if !matches!(
+            self.adapter.as_str(),
+            "openai-transcription" | "openai-transcribe" | "openai-stt"
+        ) {
+            return Err(ModelError::Config(
+                "transcription_language requires an OpenAI transcription provider".into(),
+            ));
+        }
+        match language {
+            "auto" => Ok(None),
+            code if code.len() == 2 && code.bytes().all(|b| b.is_ascii_lowercase()) => {
+                Ok(Some(code))
+            }
+            _ => Err(ModelError::Config(
+                "Expected transcription_language = auto or a two-letter lowercase language code"
+                    .into(),
+            )),
+        }
+    }
+}
+
 const RATE: usize = 16_000;
 const BLOCK: usize = RATE / 50;
 const PRE_ROLL: usize = 4 * BLOCK; // 80 ms, including the first loud block
@@ -39,6 +65,7 @@ pub(super) struct Transcriber {
     local: bool,
     transport: Transport,
     model: String,
+    language: Option<String>,
     streaming: Arc<AtomicBool>,
 }
 
@@ -60,6 +87,7 @@ impl Transcriber {
             .model_id()
             .ok_or_else(|| ModelError::Config("Transcription requires a model".into()))?;
         Ok(Self {
+            language: profile.transcription_hint()?.map(str::to_owned),
             billing,
             local: url::Url::parse(endpoint)
                 .ok()
@@ -91,7 +119,13 @@ impl Transcriber {
                     "content-type",
                     format!("multipart/form-data; boundary={boundary}"),
                 )
-                .body(multipart(&boundary, &self.model, pcm, stream));
+                .body(multipart(
+                    &boundary,
+                    &self.model,
+                    self.language.as_deref(),
+                    pcm,
+                    stream,
+                ));
             BoundedWire::start(ctx, &self.billing, Reports::Cumulative(None), || request)
                 .await
                 .map_err(|e| e.error)
@@ -426,7 +460,13 @@ impl Speech for Transcriber {
 
 // The frozen reqwest feature set omits multipart. Each upload has a fresh
 // boundary, a model field, an optional stream field, and a little-endian PCM WAV.
-fn multipart(boundary: &str, model: &str, pcm: &[i16], stream: bool) -> Vec<u8> {
+fn multipart(
+    boundary: &str,
+    model: &str,
+    language: Option<&str>,
+    pcm: &[i16],
+    stream: bool,
+) -> Vec<u8> {
     let size = (pcm.len() * 2) as u32;
     let mut bytes = Vec::with_capacity(pcm.len() * 2 + 256 + boundary.len() * 4 + model.len());
     let push_field = |buf: &mut Vec<u8>, name: &str| {
@@ -440,6 +480,12 @@ fn multipart(boundary: &str, model: &str, pcm: &[i16], stream: bool) -> Vec<u8> 
     bytes.extend_from_slice(b"\r\n\r\n");
     bytes.extend_from_slice(model.as_bytes());
     bytes.extend_from_slice(b"\r\n");
+    if let Some(code) = language {
+        push_field(&mut bytes, "language");
+        bytes.extend_from_slice(b"\r\n\r\n");
+        bytes.extend_from_slice(code.as_bytes());
+        bytes.extend_from_slice(b"\r\n");
+    }
     if stream {
         push_field(&mut bytes, "stream");
         bytes.extend_from_slice(b"\r\n\r\ntrue\r\n");

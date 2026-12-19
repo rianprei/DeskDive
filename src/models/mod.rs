@@ -393,6 +393,8 @@ pub struct ProfileConfig {
     #[serde(default)]
     pub voice: Option<String>,
     pub headers: BTreeMap<String, String>,
+    /// Input language for OpenAI-compatible transcription. Omit for provider defaults.
+    pub transcription_language: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
