@@ -574,6 +574,11 @@ impl Work {
                     }
                     name @ ("open_url" | "launch_app") => {
                         self.wait(native::launch(name, &target)).await?;
+                        if name == "launch_app" {
+                            // Without a predicate the OS verifier can never confirm a
+                            // launch, so models retry and open duplicate windows.
+                            predicate = Some(OsPredicate::FocusChanged);
+                        }
                         let receipt = Receipt {
                             observation_id: id,
                             started_at,
@@ -644,10 +649,28 @@ impl Work {
                 grounded.then(|| receipt.started_at.saturating_duration_since(started_at));
             return Ok(executed(receipt, grounding));
         }
-        let after = match self.after(receipt).await {
+        let mut after = match self.after(receipt).await {
             Ok(frame) => frame,
             Err(failure) => return Ok(failure),
         };
+        if matches!(predicate, Some(OsPredicate::FocusChanged)) {
+            // A launched app shows its window asynchronously. Give it a few
+            // seconds to take focus before judging the launch.
+            for _ in 0..LAUNCH_FOCUS_POLLS {
+                if focus_moved(&before, &after) {
+                    break;
+                }
+                self.wait(async {
+                    tokio::time::sleep(LAUNCH_FOCUS_INTERVAL).await;
+                    Ok::<_, ControlError>(())
+                })
+                .await?;
+                after = match self.after(receipt).await {
+                    Ok(frame) => frame,
+                    Err(failure) => return Ok(failure),
+                };
+            }
+        }
         let observation_id = after.observation_id;
         let check = Check {
             target_roi,
@@ -681,6 +704,20 @@ impl Work {
             verdict,
             elapsed: started_at.elapsed(),
         }))
+    }
+}
+
+const LAUNCH_FOCUS_POLLS: usize = 12;
+const LAUNCH_FOCUS_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Whether the foreground window changed between two captures.
+fn focus_moved(before: &Observation, after: &Observation) -> bool {
+    match (&before.active_window, &after.active_window) {
+        (Some(b), Some(a)) => {
+            (!a.id.is_empty() && a.id != b.id) || (a.app.is_some() && a.app != b.app)
+        }
+        (None, Some(_)) => true,
+        _ => false,
     }
 }
 

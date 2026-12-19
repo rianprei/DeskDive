@@ -738,7 +738,7 @@ impl Owner {
         }
         let mut mic = self.speech.take();
         if let Some(microphone) = &mut mic {
-            microphone.onset = SpeechOnset::default();
+            microphone.onset = SpeechOnset::with_min_floor(self.config.speech_min_floor);
             microphone.check = None;
         }
         if matches!(self.status.state, Ready | Listening)
@@ -1452,7 +1452,7 @@ impl Owner {
             started_in: None,
             check: None,
             recent: SessionMemory::default(),
-            onset: SpeechOnset::default(),
+            onset: SpeechOnset::with_min_floor(self.config.speech_min_floor),
             events: crate::models::speech::open_controlled(
                 self.models.speech.as_ref(),
                 ctx,
@@ -1668,7 +1668,7 @@ impl Owner {
                 }
                 let gate = &mut self.speech.as_mut().unwrap().onset;
                 if audio_playing {
-                    *gate = SpeechOnset::default();
+                    *gate = SpeechOnset::with_min_floor(self.config.speech_min_floor);
                     return;
                 }
                 let Some(onset) = gate.push(pcm) else {
@@ -1743,6 +1743,7 @@ struct SpeechOnset {
     quiet_energy: u64,
     last_voiced_rms: f64,
     floor: f64,
+    min_floor: f64,
 }
 
 #[derive(Default)]
@@ -1774,6 +1775,7 @@ impl Default for SpeechOnset {
             quiet_energy: 0,
             last_voiced_rms: 0.,
             floor: Self::MIN_FLOOR,
+            min_floor: Self::MIN_FLOOR,
         }
     }
 }
@@ -1785,6 +1787,18 @@ impl SpeechOnset {
     const MAX_GAP: usize = 1_600;
     const MIN_FLOOR: f64 = 100.0;
     const MAX_FLOOR: f64 = 360.0;
+
+    /// Start from a configured floor so quiet microphones in quiet rooms can
+    /// still reach the voiced threshold (2.8x floor). The floor keeps rising
+    /// with measured background noise up to MAX_FLOOR.
+    fn with_min_floor(min_floor: f64) -> Self {
+        let min_floor = min_floor.clamp(1., Self::MAX_FLOOR);
+        Self {
+            floor: min_floor,
+            min_floor,
+            ..Self::default()
+        }
+    }
 
     fn threshold(&self) -> f64 {
         2.8 * self.floor
@@ -1804,7 +1818,7 @@ impl SpeechOnset {
         if rms < self.threshold() {
             let alpha = if rms > self.floor { 0.08 } else { 0.12 };
             self.floor =
-                (self.floor + alpha * (rms - self.floor)).clamp(Self::MIN_FLOOR, Self::MAX_FLOOR);
+                (self.floor + alpha * (rms - self.floor)).clamp(self.min_floor, Self::MAX_FLOOR);
         }
         self.reset_candidate();
     }
@@ -1960,6 +1974,31 @@ mod speech_onset {
         let mut gate = SpeechOnset::default();
         let pcm = [vec![600; ONSET / 2], vec![0; 800], vec![600; ONSET / 2]].concat();
         assert_eq!(gate.push(pcm.clone()), Some(pcm));
+    }
+
+    #[test]
+    fn a_lower_min_floor_lets_quiet_speech_in_a_quiet_room_reach_onset() {
+        // ~40 RMS room noise, then 400 ms of speech at ~180: below the default
+        // 280 threshold, above 2.8x a 30-sample floor.
+        let room = vec![40; 8_000];
+        let speech = vec![180; 6_400];
+        let mut strict = SpeechOnset::default();
+        assert!(strict.push(room.clone()).is_none());
+        assert!(strict.push(speech.clone()).is_none());
+
+        let mut sensitive = SpeechOnset::with_min_floor(30.);
+        assert!(sensitive.push(room).is_none());
+        assert!(sensitive.push(speech).is_some());
+        // The floor still tracks real background noise above the minimum.
+        assert!(sensitive.floor > 30.);
+    }
+
+    #[test]
+    fn a_lower_min_floor_still_ignores_steady_background_noise() {
+        let mut gate = SpeechOnset::with_min_floor(30.);
+        for _ in 0..10 {
+            assert!(gate.push(vec![60; 1_600]).is_none());
+        }
     }
 
     #[test]

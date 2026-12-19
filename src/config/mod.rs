@@ -191,6 +191,11 @@ pub struct ControlSettings {
     pub early_asr_ms: u64,
     pub min_silence_ms: u64,
     pub min_speech_ms: u64,
+    /// Lowest noise floor (i16 RMS) the local speech-onset gate may assume.
+    /// The voiced threshold is 2.8x the floor, so the default 100 needs
+    /// speech above ~280 RMS. Lower it (e.g. 30) for quiet microphones in
+    /// quiet rooms; the floor still rises with real background noise.
+    pub speech_min_floor: Option<u16>,
     pub max_session_micro_usd: Option<u64>,
     pub model_timeout_secs: Option<u64>,
     pub monitor_id: Option<String>,
@@ -209,6 +214,7 @@ impl Default for ControlSettings {
             early_asr_ms: 250,
             min_silence_ms: 600,
             min_speech_ms: 100,
+            speech_min_floor: None,
             max_session_micro_usd: None,
             model_timeout_secs: None,
             monitor_id: None,
@@ -621,6 +627,10 @@ impl AppConfig {
                 .any(|word| word.trim().is_empty())
             || self.control.early_asr_ms > self.control.min_silence_ms
             || self.control.min_speech_ms == 0
+            || self
+                .control
+                .speech_min_floor
+                .is_some_and(|floor| floor == 0 || floor > 360)
         {
             return Err(invalid("Invalid wake words or speech timing"));
         }

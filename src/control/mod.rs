@@ -400,6 +400,8 @@ pub struct ControlConfig {
     pub early_asr_ms: u64,
     pub min_silence_ms: u64,
     pub min_speech_ms: u64,
+    /// Lowest noise floor for the local speech-onset gate (i16 RMS).
+    pub speech_min_floor: f64,
     pub max_session_micro_usd: Option<u64>,
     pub deadband_px: f64,
     /// Retained for source compatibility. Physical stop always uses 350 ms.
@@ -440,6 +442,7 @@ impl From<&crate::config::ControlSettings> for ControlConfig {
             early_asr_ms: settings.early_asr_ms,
             min_silence_ms: settings.min_silence_ms,
             min_speech_ms: settings.min_speech_ms,
+            speech_min_floor: settings.speech_min_floor.map_or(100., f64::from),
             max_session_micro_usd: settings.max_session_micro_usd,
             deadband_px: 6.,
             double_escape_window: DOUBLE_ESCAPE_WINDOW,
