@@ -321,8 +321,8 @@ impl Work {
             && before.captured_at.elapsed() >= motion::FRAME_PERIOD
         {
             let fresh = self.capture(self.capture_request.clone()).await?;
-            if pin.is_some()
-                && let Gate::Block(reason) = gate::recheck(before, &fresh)
+            if let Some(pin) = pin
+                && let Gate::Block(reason) = gate::recheck(before, &fresh, pin)
             {
                 return Ok(Err(reason));
             }
