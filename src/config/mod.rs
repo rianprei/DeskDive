@@ -198,6 +198,7 @@ pub struct ControlSettings {
     pub speech_min_floor: Option<u16>,
     pub max_session_micro_usd: Option<u64>,
     pub model_timeout_secs: Option<u64>,
+    pub ipc_timeout_secs: Option<u64>,
     pub monitor_id: Option<String>,
     pub verify_roi: Option<Rect>,
     pub action_block_enabled: bool,
@@ -217,6 +218,7 @@ impl Default for ControlSettings {
             speech_min_floor: None,
             max_session_micro_usd: None,
             model_timeout_secs: None,
+            ipc_timeout_secs: None,
             monitor_id: None,
             verify_roi: None,
             action_block_enabled: false,
@@ -600,6 +602,9 @@ impl AppConfig {
         }
         ControlValidation::model_timeout_secs(self.control.model_timeout_secs)
             .map_err(|_| invalid("model_timeout_secs must be positive"))?;
+        if self.control.ipc_timeout_secs == Some(0) {
+            return Err(invalid("ipc_timeout_secs must be positive"));
+        }
         if self
             .control
             .verify_roi

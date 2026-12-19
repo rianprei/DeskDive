@@ -772,6 +772,17 @@ impl std::fmt::Display for ExitCodeError {
 
 impl std::error::Error for ExitCodeError {}
 
+fn ipc_client(app: &AppConfig) -> LocalIpcClient {
+    let client = LocalIpcClient::connect_default();
+    if let Some(secs) = app.control.ipc_timeout_secs {
+        client.with_timeout(std::time::Duration::from_secs(secs))
+    } else if let Some(secs) = app.control.model_timeout_secs {
+        client.with_timeout(std::time::Duration::from_secs(secs.saturating_add(5)))
+    } else {
+        client
+    }
+}
+
 async fn execute(mut cli: Cli) -> Result<(), Error> {
     #[cfg(target_os = "linux")]
     let requested_session = cli.session.map(|s| match s {
@@ -841,7 +852,7 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
         let (config_path, app) = management_app_config(&cli)?;
         let config_root = default_config_dir().ok_or("Home directory unavailable")?;
         let ledger = JsonlLedger::new(config_root.join("telemetry"))?;
-        let ipc = LocalIpcClient::connect_default();
+        let ipc = ipc_client(&app);
         let hud = cli.hud_options(&app);
         return tui::run_with_session(&config_path, hud, requested_session, &ipc, &ledger).await;
     }
@@ -912,7 +923,7 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
         let config_root = default_config_dir().ok_or("Home directory unavailable")?;
         let ledger = JsonlLedger::new(config_root.join("telemetry"))?;
         let memory_store = MemoryStore::new(&config_root, &app.memory.profile)?;
-        let ipc = LocalIpcClient::connect_default();
+        let ipc = ipc_client(&app);
         let process = LocalDaemonProcess::from_cli(&cli, app.clone(), config_path);
         if matches!(cli.command, Some(Command::Daemon(DaemonCommand::Run))) {
             match process.run_until_signal().await {
@@ -958,7 +969,7 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
     let attached = if observe_only {
         None
     } else {
-        IpcHost::attach(Arc::new(LocalIpcClient::connect_default())).await?
+        IpcHost::attach(Arc::new(ipc_client(&app))).await?
     };
     if let Some(host) = &attached
         && !matches!(command, Command::Bench { .. })
