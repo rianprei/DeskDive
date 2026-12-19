@@ -71,6 +71,21 @@ async fn direct_drag_resolves_both_endpoints_in_one_observation() {
 }
 
 #[tokio::test]
+async fn direct_adapter_rejects_plain_queries_with_grounding_guidance() {
+    let motor = motor::build(&profile("direct", None), None).unwrap();
+    let mut events = motor.run(
+        ctx(),
+        locate("Close"),
+        stream::iter([observation(42)]).boxed(),
+    );
+    assert!(matches!(
+        events.next().await,
+        Some(Err(ModelError::Unavailable(reason))) if reason.contains("grounding adapter")
+    ));
+    assert!(events.next().await.is_none());
+}
+
+#[tokio::test]
 async fn grounding_accepts_one_leading_thought_block_and_still_requires_complete_json() {
     let answers = [
         "  <think>looking\n{ignored}</think>\n{\"point\":[0.5,0.25]}",

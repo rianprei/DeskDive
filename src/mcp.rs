@@ -398,6 +398,34 @@ fn control_error(err: ControlError) -> Value {
     }
 }
 
+/// Structural request failures stay JSON-RPC errors; execution failures are
+/// ordinary tool outcomes reported with `isError` per the MCP spec. Reporting
+/// execution failures as JSON-RPC errors makes strict clients drop and reopen
+/// the stdio connection, which discards the session and invalidates every
+/// envelope the caller still holds.
+fn failure(err: ControlError) -> Result<Value, Value> {
+    match &err {
+        ControlError::Busy(_)
+        | ControlError::Blocked(_)
+        | ControlError::Unavailable
+        | ControlError::InvalidRoi { .. }
+        | ControlError::InvalidRequest(_)
+        | ControlError::Desktop(DesktopError::InvalidInput(_)) => Err(control_error(err)),
+        _ => Ok(failed(err)),
+    }
+}
+
+fn failure_host(err: HostError) -> Result<Value, Value> {
+    match err {
+        HostError::Control(err) => failure(err),
+        err => Err(host_error(err)),
+    }
+}
+
+fn failed(reason: impl std::fmt::Display) -> Value {
+    tool_result(json!({"status":"failed","reason":reason.to_string()}), true)
+}
+
 fn tool_result(data: Value, failed: bool) -> Value {
     json!({
         "content":[{"type":"text","text":data.to_string()}],
@@ -437,10 +465,15 @@ async fn call(
             if args != json!({}) {
                 return Err(error(-32602, "This tool takes no arguments"));
             }
-            if name == "session_stop" {
-                endpoint.host.stop().await.map_err(host_error)?;
+            if name == "session_stop"
+                && let Err(err) = endpoint.host.stop().await
+            {
+                return failure_host(err);
             }
-            let status = endpoint.host.status().await.map_err(host_error)?;
+            let status = match endpoint.host.status().await {
+                Ok(status) => status,
+                Err(err) => return failure_host(err),
+            };
             // Never send a local Resume command. A physical stop can arrive
             // even between reading the state and queuing such a command.
             if name == "session_resume" && control::blocked(status.state) {
@@ -452,7 +485,10 @@ async fn call(
         _ => return Err(error(-32602, "Unknown tool")),
     }
 
-    let status = endpoint.host.status().await.map_err(host_error)?;
+    let status = match endpoint.host.status().await {
+        Ok(status) => status,
+        Err(err) => return failure_host(err),
+    };
     if control::blocked(status.state) {
         return Err(blocked(status.state));
     }
@@ -480,17 +516,16 @@ async fn call(
                 },
             };
             if let Some(local) = endpoint.local {
-                let observation = local
-                    .capture(capture, request.roi)
-                    .await
-                    .map_err(host_error)?;
+                let observation = match local.capture(capture, request.roi).await {
+                    Ok(observation) => observation,
+                    Err(err) => return failure_host(err),
+                };
                 return screenshot(envelope(&status), observation, request, last).await;
             }
-            let obs = endpoint
-                .host
-                .observe(capture, request.roi)
-                .await
-                .map_err(host_error)?;
+            let obs = match endpoint.host.observe(capture, request.roi).await {
+                Ok(obs) => obs,
+                Err(err) => return failure_host(err),
+            };
             return screenshot_encoded(envelope(&status), obs, request, last).await;
         }
         "desktop_act" => {
@@ -522,11 +557,14 @@ async fn call(
             )
         }
     };
-    let outcome = endpoint
+    let outcome = match endpoint
         .host
         .submit(Some(GrantOwner::Mcp), header, update)
         .await
-        .map_err(host_error)?;
+    {
+        Ok(outcome) => outcome,
+        Err(err) => return failure_host(err),
+    };
     submission_result(outcome)
 }
 
@@ -663,7 +701,7 @@ async fn screenshot(
                 && view.geometry == geometry
         })
         .map(|view| view.digest);
-    let (digest, data) = tokio::task::spawn_blocking(move || {
+    let encoded = tokio::task::spawn_blocking(move || {
         let cropped = request
             .roi
             .map(|roi| crop(&frame, bounds, roi, request.max_size));
@@ -676,9 +714,12 @@ async fn screenshot(
         JpegEncoder::new(&mut jpeg).encode_image(frame)?;
         Ok::<_, image::ImageError>((digest, Some((frame.dimensions(), STANDARD.encode(jpeg)))))
     })
-    .await
-    .map_err(|_| error(-32603, "Image encoder unavailable"))?
-    .map_err(|err| error(-32603, err.to_string()))?;
+    .await;
+    let (digest, data) = match encoded {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(err)) => return Ok(failed(format!("Image encode failed: {err}"))),
+        Err(_) => return Ok(failed("Image encoder unavailable")),
+    };
     let id = observation.observation_id;
     header.observation_id = Some(id);
     *last = Some(SentView {
@@ -736,7 +777,7 @@ async fn screenshot_encoded(
             request.since_observation_id == Some(view.id) && header.observation_id == Some(view.id)
         })
         .map(|view| (view.digest, view.geometry.clone()));
-    let (geometry, width, height, digest, data) = tokio::task::spawn_blocking(move || {
+    let encoded = tokio::task::spawn_blocking(move || {
         let frame = image::load_from_memory(&image)?.into_rgba8();
         let (full_w, full_h) = frame.dimensions();
         let geometry = json!({
@@ -770,9 +811,12 @@ async fn screenshot_encoded(
         };
         Ok((geometry, w, h, digest, Some(encoded)))
     })
-    .await
-    .map_err(|_| error(-32603, "Image encoder unavailable"))?
-    .map_err(|err| error(-32603, err.to_string()))?;
+    .await;
+    let (geometry, width, height, digest, data) = match encoded {
+        Ok(Ok(tuple)) => tuple,
+        Ok(Err(err)) => return Ok(failed(format!("Image encode failed: {err}"))),
+        Err(_) => return Ok(failed("Image encoder unavailable")),
+    };
     header.observation_id = Some(id);
     *last = Some(SentView {
         id,

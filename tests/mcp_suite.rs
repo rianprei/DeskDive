@@ -1,13 +1,14 @@
 #[path = "control_support.rs"]
 pub mod support;
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use deskdive::{
     control::{ControlHandle, ExecutionMode, GrantOwner, SessionState},
     desktop::{FakeDesktop, InputKind, MonitorInfo, Primitive, Rect},
     mcp::{serve_rw, serve_rw_attached},
+    models::{MotorEvent, MotorStatus},
     overlay::{NoopOverlay, PillState},
     ui_copy::{ERR_MCP_BLOCKED, ERR_REVIEW_UNAVAILABLE},
 };
@@ -290,6 +291,77 @@ async fn observe_returns_a_jpeg_and_an_envelope_that_fences_act_and_annotate() {
         [(1, Primitive::Text("new".into()))]
     );
     assert_eq!(io.scenes.lock().unwrap().last().unwrap().shapes.len(), 1);
+}
+
+#[tokio::test]
+async fn execution_failures_are_error_tool_results_and_the_session_survives() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let replies = exchange(&control, &[call(1, "desktop_observe", json!({}))]).await;
+    let meta: Value =
+        serde_json::from_str(replies[0]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let envelope = &meta["envelope"];
+    *io.motor_events.lock().unwrap() = Some(vec![MotorEvent::Finished {
+        status: MotorStatus::TargetNotFound,
+    }]);
+    let replies = exchange(
+        &control,
+        &[
+            call(
+                2,
+                "desktop_act",
+                json!({"envelope":envelope,"action":{"move":{"target":{"query":"Close"}}}}),
+            ),
+            call(3, "session_status", json!({})),
+            call(4, "desktop_act", json!({"action":{"text":"still alive"}})),
+        ],
+    )
+    .await;
+    // A failed action is a tool outcome, not a transport fault that would
+    // make the client reconnect and discard the session.
+    assert!(replies[0].get("error").is_none());
+    assert_eq!(replies[0]["result"]["isError"], true);
+    let failed = &replies[0]["result"]["structuredContent"];
+    assert_eq!(failed["status"], "failed");
+    assert!(
+        failed["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Target not found")
+    );
+    assert_eq!(
+        replies[1]["result"]["structuredContent"]["session_id"],
+        meta["envelope"]["session_id"]
+    );
+    assert_eq!(
+        replies[2]["result"]["structuredContent"]["status"],
+        "executed"
+    );
+    let applied = io.applied.lock().unwrap();
+    assert_eq!(
+        applied.last().map(|(_, primitive)| primitive),
+        Some(&Primitive::Text("still alive".into()))
+    );
+}
+
+#[tokio::test]
+async fn capture_failures_are_error_tool_results_and_the_session_survives() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    io.fail_capture.store(true, Ordering::Relaxed);
+    let replies = exchange(
+        &control,
+        &[
+            call(1, "desktop_observe", json!({})),
+            call(2, "session_status", json!({})),
+        ],
+    )
+    .await;
+    assert!(replies[0].get("error").is_none());
+    assert_eq!(replies[0]["result"]["isError"], true);
+    let failed = &replies[0]["result"]["structuredContent"];
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(replies[1]["result"]["structuredContent"]["state"], "ready");
 }
 
 fn assert_blocked(response: &Value, state: &str) {
