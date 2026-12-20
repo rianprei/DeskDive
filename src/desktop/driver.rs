@@ -513,8 +513,9 @@ impl<D: Driver> Action<'_, D> {
                 let to = target_pixel(*to)?;
                 self.glide_to(id, from, &monitors).await?;
                 self.set(Held::Button(*button), true)?;
-                self.travel(id, from, to, &monitors).await?;
+                let travelled = self.travel(id, from, to, &monitors).await;
                 self.set(Held::Button(*button), false)?;
+                travelled?;
             }
             Primitive::Scroll { target, delta } => {
                 let target = target_pixel(*target)?;

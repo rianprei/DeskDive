@@ -1,7 +1,7 @@
 use std::sync::{Arc, OnceLock};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::{DynamicImage, ExtendedColorType, RgbaImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
+use image::{DynamicImage, RgbaImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
 use serde_json::Value;
 
 use crate::{control::ResultMsg, models::ModelError};

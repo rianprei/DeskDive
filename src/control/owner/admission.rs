@@ -39,6 +39,8 @@ pub(super) fn uses_frame_coordinates(update: &Update) -> bool {
             | Action::Stop
             | Action::Wait(_)
             | Action::Key { .. }
+            | Action::Hold { .. }
+            | Action::Look { .. }
             | Action::Text(_) => false,
         },
         Update::Block(block) => block
