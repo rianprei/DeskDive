@@ -393,6 +393,9 @@ pub struct ControlStatus {
     /// The client took a HUD command and has not called `session_finish` yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub client_busy: bool,
+    /// The HUD is off screen: nothing has used the desktop yet, or the session was stopped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hud_hidden: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -418,6 +421,9 @@ pub struct ControlConfig {
     pub capture: CaptureRequest,
     /// MCP host mode: a HUD command is stored for the host instead of opening the brain.
     pub hud_handoff: bool,
+    /// Keep the HUD off screen until a request uses the desktop, and take it
+    /// away again when the session is stopped.
+    pub hud_auto: bool,
 }
 
 const DOUBLE_ESCAPE_WINDOW: Duration = Duration::from_millis(350);
@@ -462,6 +468,7 @@ impl From<&crate::config::ControlSettings> for ControlConfig {
                 ..Default::default()
             },
             hud_handoff: false,
+            hud_auto: false,
         }
     }
 }
@@ -624,6 +631,8 @@ impl ControlHandle {
         let mut owner = owner::Owner::new(config, desktop, overlay, audio, models, runtime);
         let outcomes = owner.outcomes.clone();
         owner.listen();
+        // Hide before the first frame so a dormant HUD never flashes on screen.
+        owner.rest_hud().await;
         owner.present().await?;
         owner.refresh_local_panel();
         tokio::spawn(owner.run(control_rx, request_rx, inputs, hud));

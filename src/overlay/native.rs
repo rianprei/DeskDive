@@ -129,6 +129,7 @@ enum Command {
     ForceRestore,
     Hide,
     Restore,
+    Rest(bool),
 }
 
 type Reply = Box<dyn FnOnce(ResultOf<()>) + Send>;
@@ -478,6 +479,9 @@ impl Overlay for NativeOverlay {
     fn restore_after_capture(&self) -> BoxFuture<'_, ResultOf<()>> {
         self.request(Command::Restore)
     }
+    fn set_resting(&self, resting: bool) -> BoxFuture<'_, ResultOf<()>> {
+        self.request(Command::Rest(resting))
+    }
 }
 
 struct PriorStop {
@@ -499,6 +503,8 @@ struct Hud<S> {
     dock_id: String,
     layout: Option<PillLayout>,
     hidden: usize,
+    /// Off screen because the session is dormant or stopped, not for a capture.
+    resting: bool,
     mapped: bool,
     pending_remap: bool,
     displayed: Option<layout::InteractiveLayout>,
@@ -569,6 +575,7 @@ impl<S: Surfaces> Hud<S> {
             dock_id: String::new(),
             layout: None,
             hidden: 0,
+            resting: false,
             mapped: false,
             pending_remap: false,
             displayed: None,
@@ -860,6 +867,7 @@ impl<S: Surfaces> Hud<S> {
                 self.hide()
             }
             Command::ForceRestore => self.restore(),
+            Command::Rest(resting) => self.rest(resting),
         }
     }
 
@@ -903,6 +911,26 @@ impl<S: Surfaces> Hud<S> {
             self.set_mapped(false)?;
         }
         self.hidden += 1;
+        Ok(())
+    }
+
+    /// Park the HUD while the session is dormant or stopped. Unlike the
+    /// capture barrier this also applies where the HUD is excluded from
+    /// capture natively and never hides for one, so it keeps its own flag.
+    fn rest(&mut self, resting: bool) -> ResultOf<()> {
+        if resting == self.resting {
+            return Ok(());
+        }
+        self.resting = resting;
+        if self.hidden != 0 {
+            return Ok(());
+        }
+        if resting {
+            self.set_focus(false)?;
+            self.set_mapped(false)?;
+        } else if let Some(scene) = self.scene.clone() {
+            self.present(scene, false)?;
+        }
         Ok(())
     }
 
@@ -1112,7 +1140,7 @@ impl<S: Surfaces> Hud<S> {
         // The retained pixels may already differ from the server's copy.
         // Clear this flag only once the entire presentation has succeeded.
         self.deferred = true;
-        if self.hidden == 0 {
+        if self.hidden == 0 && !self.resting {
             self.pending_remap |= !self.mapped;
             self.paint(now, true, upload_canvas)?;
             self.deferred = false;

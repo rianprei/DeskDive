@@ -135,6 +135,8 @@ pub(super) struct Owner {
     playback: Option<BoxFuture<'static, Result<(), AudioError>>>,
 
     runtime: ControlRuntime,
+    /// Keep the HUD off screen while the session is dormant or stopped.
+    hud_auto: bool,
     muted: bool,
     authority: authority::Authority,
     voice_grant: Option<GrantLease>,
@@ -192,6 +194,7 @@ impl Owner {
                 retired_base.saturating_add(*current_meter) >= limit
             })
         });
+        let hud_auto = config.hud_auto;
         Self {
             outcomes: broadcast::channel(16).0,
             budget,
@@ -211,6 +214,7 @@ impl Owner {
                 grant_owner: None,
                 hud_command: None,
                 client_busy: false,
+                hud_hidden: false,
             },
             token: CancellationToken::new(),
             job: None,
@@ -249,6 +253,7 @@ impl Owner {
             playback: None,
 
             runtime,
+            hud_auto,
             muted: false,
             authority: authority::Authority::new(),
             voice_grant: None,
@@ -438,6 +443,9 @@ impl Owner {
                 }
                 request = requests.recv(), if can_request => match request {
                     Some(Request::Submit(queued_at, owner, envelope, update, reply)) => {
+                        if !blocked(self.status.state) {
+                            self.wake_hud().await;
+                        }
                         let grant = match owner.filter(|_| self.authority.is_active()) {
                             Some(owner) => {
                                 match self.authority.acquire(owner, None, Instant::now().into()) {
@@ -463,6 +471,7 @@ impl Owner {
                             let _ = reply.send(Err(ControlError::Blocked(self.status.state)));
                             continue;
                         }
+                        self.wake_hud().await;
                         let mut work = self.client_work();
                         self.job = Some(Box::pin(async move {
                             let result = work.capture(request).await.and_then(|frame| {

@@ -335,6 +335,13 @@ impl Overlay for Harness {
             Ok(())
         })
     }
+
+    fn set_resting(&self, resting: bool) -> BoxFuture<'_, Result<(), OverlayError>> {
+        Box::pin(async move {
+            self.log(if resting { "rest" } else { "wake" });
+            Ok(())
+        })
+    }
 }
 
 impl AudioBackend for Harness {

@@ -181,7 +181,30 @@ impl Owner {
             self.listen();
             self.present().await?;
         }
+        self.wake_hud().await;
         Ok(())
+    }
+
+    /// Take the HUD off screen while nothing uses the desktop.
+    pub(in crate::control) async fn rest_hud(&mut self) {
+        if !self.hud_auto || self.status.hud_hidden {
+            return;
+        }
+        match self.overlay.set_resting(true).await {
+            Ok(()) => self.status.hud_hidden = true,
+            Err(error) => self.report_error(error),
+        }
+    }
+
+    /// Put the HUD back when a request or a resume uses the session again.
+    pub(in crate::control) async fn wake_hud(&mut self) {
+        if !self.status.hud_hidden {
+            return;
+        }
+        match self.overlay.set_resting(false).await {
+            Ok(()) => self.status.hud_hidden = false,
+            Err(error) => self.report_error(error),
+        }
     }
 
     pub(super) async fn apply_execution_mode(
@@ -325,6 +348,9 @@ impl Owner {
             self.present()
                 .await
                 .inspect_err(|error| self.report_error(error))?;
+        }
+        if self.status.state == Terminated {
+            self.rest_hud().await;
         }
         if leaving_running {
             self.takeover_until = Some(Instant::now());

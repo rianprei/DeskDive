@@ -8,7 +8,8 @@ use clap::Parser;
 use deskdive::{
     audio, bench,
     cli::{
-        Cli, Command, DaemonCommand, DaemonProcess, ExitStatusCode, bare_command, dispatch_config,
+        Cli, Command, DaemonCommand, DaemonProcess, ExitStatusCode, Hud, bare_command,
+        dispatch_config,
         dispatch_credentials, dispatch_management, dispatch_provider, dispatch_session,
         dispatch_uplink, ipc_output, machine_error, print_result,
     },
@@ -50,6 +51,7 @@ fn needs_appkit(cli: &Cli) -> bool {
         Some(Command::Mcp {
             print_config,
             headless,
+            ..
         }) => !print_config && !headless,
         Some(Command::Run { headless, .. }) => !headless,
         Some(Command::Doctor { .. })
@@ -251,6 +253,7 @@ async fn launch(
     let root = default_config_dir().ok_or("Home directory unavailable")?;
     let store = EnvFileStore::new(root.join("env"));
     let mcp = matches!(command, Command::Mcp { .. });
+    let hud_auto = matches!(command, Command::Mcp { hud: Hud::Auto, .. });
     if resident || mcp {
         configure_host_roles(&mut app, &store, mcp)?;
     }
@@ -311,6 +314,7 @@ async fn launch(
     // stored for that client instead of opening DeskDive's own brain.
     let control_config = control::ControlConfig {
         hud_handoff: mcp,
+        hud_auto,
         ..control::ControlConfig::from(&app)
     };
     let control = ControlHandle::start_with_runtime(
@@ -1088,6 +1092,7 @@ fn dispatch(mut cli: Cli) -> Result<(), Error> {
     if let Some(Command::Mcp {
         print_config: true,
         headless,
+        hud,
     }) = cli.command
     {
         #[cfg(target_os = "linux")]
@@ -1105,6 +1110,10 @@ fn dispatch(mut cli: Cli) -> Result<(), Error> {
         ];
         if headless {
             command.push(PathBuf::from("--headless"));
+        }
+        // Like --session, the choice must travel with the printed command.
+        if hud == Hud::Auto {
+            command.extend([PathBuf::from("--hud"), PathBuf::from("auto")]);
         }
         // The MCP client starts the server later, with its own environment. A
         // session chosen here must travel with the command, or a mixed desktop
@@ -1226,6 +1235,7 @@ mod tests {
         let mcp = Command::Mcp {
             print_config: false,
             headless: false,
+            hud: Hud::Always,
         };
         let run = Command::Run {
             prompt: None,

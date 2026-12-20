@@ -6733,3 +6733,39 @@ async fn focus_window_recaptures_when_focus_shifts_during_window_enumeration() {
         .collect();
     assert_eq!(observed_ids, ["0x10", "0x20", "0x10"]);
 }
+
+// --hud auto: the HUD waits off screen until the desktop is used.
+#[tokio::test]
+async fn auto_hud_starts_hidden_and_returns_after_use() {
+    let io = Arc::new(Harness::default());
+    let control = io
+        .start_with_config(ControlConfig {
+            hud_auto: true,
+            ..config()
+        })
+        .await;
+    let trace = || io.trace.lock().unwrap().clone();
+    assert_eq!(trace(), ["monitor", "hud", "rest", "present"]);
+    assert!(control.status().await.unwrap().hud_hidden);
+
+    submit(&control, Update::Ready(Action::Text("hi".into())))
+        .await
+        .unwrap();
+    let entries = trace();
+    let wake = entries.iter().position(|entry| *entry == "wake").expect("wake");
+    let rest = entries.iter().position(|entry| *entry == "rest").unwrap();
+    assert!(wake > rest, "{entries:?}");
+    assert!(!control.status().await.unwrap().hud_hidden);
+
+    control.stop().await.unwrap();
+    assert_eq!(*trace().last().unwrap(), "rest");
+    assert!(control.status().await.unwrap().hud_hidden);
+}
+
+#[tokio::test]
+async fn always_hud_never_rests() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    control.stop().await.unwrap();
+    assert!(!io.trace.lock().unwrap().contains(&"rest"));
+}

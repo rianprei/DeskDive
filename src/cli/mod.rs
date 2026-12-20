@@ -71,6 +71,16 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
+/// When `deskdive mcp` keeps its HUD on screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum Hud {
+    /// From start to exit. A stopped session leaves the Stopped Pill up.
+    #[default]
+    Always,
+    /// Only while the session is in use.
+    Auto,
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Inspect or explicitly migrate the settings file.
@@ -171,6 +181,10 @@ pub enum Command {
         /// Hide the HUD while keeping desktop tools available on a connected display.
         #[arg(long)]
         headless: bool,
+        /// When the HUD is on screen. `auto` shows it once a tool uses the
+        /// desktop and takes it away again when the session is stopped.
+        #[arg(long, value_enum, default_value_t = Hud::Always)]
+        hud: Hud,
     },
     /// Register this executable's KDE desktop entry for KWin Wayland permissions.
     #[cfg(all(target_os = "linux", feature = "wayland"))]
