@@ -1283,3 +1283,56 @@ async fn hud_handoff_keeps_the_typed_command_for_the_mcp_host() {
         Some("open Files again")
     );
 }
+
+#[tokio::test]
+async fn act_can_return_the_frame_taken_after_the_action() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let replies = exchange(
+        &control,
+        &[call(
+            1,
+            "desktop_act",
+            json!({"action":{"text":"one"},"observe":{"after_ms":0,"max_size":[32,24]}}),
+        )],
+    )
+    .await;
+    let result = &replies[0]["result"];
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(result["content"][1]["mimeType"], "image/jpeg");
+    let meta: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(meta["action"]["status"], "executed");
+    assert_eq!(meta["envelope"]["observation_id"], meta["observation_id"]);
+    assert_eq!(meta["max_size"], json!([32, 24]));
+
+    // observe:false is the plain action reply.
+    let replies = exchange(
+        &control,
+        &[call(
+            2,
+            "desktop_act",
+            json!({"action":{"text":"two"},"observe":false}),
+        )],
+    )
+    .await;
+    assert!(
+        replies[0]["result"]["structuredContent"]["status"].is_string(),
+        "{}",
+        replies[0]
+    );
+}
+
+#[tokio::test]
+async fn a_bad_observe_option_is_refused_before_the_action_runs() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    for arguments in [
+        json!({"action":{"text":"three"},"observe":"yes"}),
+        json!({"action":{"text":"four"},"observe":{"after_ms":60000}}),
+        json!({"action":{"text":"five"},"observe":{"max_size":[0,1]}}),
+    ] {
+        let replies = exchange(&control, &[call(1, "desktop_act", arguments)]).await;
+        assert_eq!(replies[0]["error"]["code"], -32602, "{}", replies[0]);
+    }
+    assert!(io.applied.lock().unwrap().is_empty());
+}
