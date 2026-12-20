@@ -1301,6 +1301,7 @@ mod tests {
         CaptureRequest {
             monitor_id: None,
             max_size: None,
+            region: None,
         }
     }
 

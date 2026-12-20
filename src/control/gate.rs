@@ -1011,11 +1011,11 @@ mod tests {
         });
         let look = Update::Ready(Action::Look { dx: 300, dy: 0 });
         for _ in 0..10 {
-            assert!(!guard.blocks(&hold));
-            assert!(!guard.blocks(&look));
+            assert!(!guard.blocks(&hold, None));
+            assert!(!guard.blocks(&look, None));
         }
         for _ in 0..10 {
-            assert!(!guard.blocks(&hold));
+            assert!(!guard.blocks(&hold, None));
         }
     }
 
