@@ -639,7 +639,6 @@ async fn call(
         return Ok(data);
     };
     let action = data["structuredContent"].clone();
-    let action = data["structuredContent"].clone();
     // The action is done. A capture that cannot be taken now (the user took
     // control, or the display went away) must not turn it into a failure.
     tokio::time::sleep(settle).await;
