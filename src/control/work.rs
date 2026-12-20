@@ -497,7 +497,32 @@ impl Work {
                 expected_effect,
             } => {
                 effect = expected_effect;
-                match intent.to_ascii_lowercase().as_str() {
+                let intent = intent.to_ascii_lowercase();
+                let (intent, target) = match native::rewrite(&intent, &target) {
+                    Some((intent, target)) => (intent.to_owned(), target),
+                    None => (intent, target),
+                };
+                match intent.as_str() {
+                    "close_tab" => {
+                        let modifier = if cfg!(target_os = "macos") {
+                            "Meta"
+                        } else {
+                            "Ctrl"
+                        };
+                        let chord = vec![modifier.into(), "w".into()];
+                        (self.apply(&before, Primitive::Key { chord }).await?, None)
+                    }
+                    "close_window" => {
+                        if !target.trim().is_empty() && !native::focused(&before, &target) {
+                            self.wait(native::launch("focus_window", &target)).await?;
+                        }
+                        let chord = if cfg!(target_os = "macos") {
+                            vec!["Meta".into(), "q".into()]
+                        } else {
+                            vec!["Alt".into(), "F4".into()]
+                        };
+                        (self.apply(&before, Primitive::Key { chord }).await?, None)
+                    }
                     "clipboard_paste" => {
                         let primitive = if target.is_empty() {
                             Primitive::Key {
@@ -586,7 +611,7 @@ impl Work {
                         };
                         (receipt, None)
                     }
-                    name @ ("open_url" | "launch_app" | "open_folder") => {
+                    name @ ("open_url" | "launch_app" | "open_folder" | "open_spotify") => {
                         self.wait(native::launch(name, &target)).await?;
                         if name == "launch_app" {
                             // Without a predicate the OS verifier can never confirm a
@@ -620,7 +645,7 @@ impl Work {
                     other => {
                         tracing::warn!("Unsupported semantic action {other:?}");
                         return Ok(ResultMsg::Failed(
-                            "Unsupported semantic action. Use launch_app, open_folder, open_url, focus_window or clipboard_paste".into(),
+                            "Unsupported semantic action. Use launch_app, open_folder, open_url, search_web, search_youtube, search_spotify, close_tab, close_window, focus_window or clipboard_paste".into(),
                         ));
                     }
                 }
