@@ -392,6 +392,7 @@ pub struct ProfileConfig {
     pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub voice: Option<String>,
+    #[serde(default)]
     pub headers: BTreeMap<String, String>,
     /// Input language for OpenAI-compatible transcription. Omit for provider defaults.
     pub transcription_language: Option<String>,

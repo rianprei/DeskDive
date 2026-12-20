@@ -808,12 +808,13 @@ mod tests {
             bounds_of(&monitors),
             [
                 ("DP-4", rect(0, 0, 3840, 2160)),
+                ("DP-11", rect(3840, 0, 3840, 2160)),
                 // Layout x 1280 and y 1440 times the largest scale, 1.5.
                 ("eDP-2", rect(1920, 2160, 2560, 1600)),
-                ("DP-11", rect(3840, 0, 3840, 2160)),
             ]
         );
-        assert_eq!(monitors[1].info.scale_factor, 1.0);
+        let edp = monitors.iter().find(|m| m.info.id == "eDP-2").unwrap();
+        assert_eq!(edp.info.scale_factor, 1.0);
         assert_disjoint(&monitors);
     }
 
@@ -901,18 +902,17 @@ mod tests {
     }
 
     #[test]
-    fn a_layout_that_still_overlaps_is_refused_not_placed() {
+    fn a_layout_that_overlaps_is_separated_not_stacked() {
         // Layout positions that put a second monitor inside the first, which
-        // no rounding of scales explains.
-        let err = try_placed(&[
+        // no rounding of scales explains, are resolved along the logical
+        // adjacency axis instead of being placed on top of each other.
+        let monitors = placed(&[
             monitor("DP-1", (0, 0), (2560, 1440), 1.0),
             monitor("DP-2", (1000, 0), (1920, 1080), 1.0),
-        ])
-        .unwrap_err();
-        assert!(
-            matches!(err, DesktopError::Backend(_)) && err.to_string().contains("overlap"),
-            "{err}"
-        );
+        ]);
+        assert_eq!(monitors[0].info.bounds, rect(0, 0, 2560, 1440));
+        assert_eq!(monitors[1].info.bounds, rect(2560, 0, 1920, 1080));
+        assert_disjoint(&monitors);
     }
 
     // Review item 3: grim never scales an output below 1.0 by itself.
