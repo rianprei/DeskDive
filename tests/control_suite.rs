@@ -2519,6 +2519,7 @@ async fn duplex_speech_keeps_bounded_deadline_and_passthrough_ignores_idle_deadl
             reasoning_effort: None,
             cache: None,
             voice: None,
+            headers: Default::default(),
         },
         None,
     )

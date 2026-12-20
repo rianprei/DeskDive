@@ -110,7 +110,8 @@ impl Gateway {
             blocks: false,
             billing,
             verify_roi: None,
-            transport: Transport::new(endpoint, Some(key), "authorization")?,
+            transport: Transport::new(endpoint, Some(key), "authorization")?
+                .with_headers(&profile.headers)?,
             model: profile.model.clone(),
             usage: UsageMeter::default(),
         }))

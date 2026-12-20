@@ -391,6 +391,7 @@ pub struct ProfileConfig {
     pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub voice: Option<String>,
+    pub headers: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

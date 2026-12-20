@@ -99,7 +99,8 @@ impl Chat {
             Protocol::Ollama { .. } => ollama::server_root(endpoint),
             _ => endpoint,
         };
-        let transport = Transport::new(endpoint, api_key, header)?;
+        let transport = Transport::new(endpoint, api_key, header)?
+            .with_headers(&profile.headers)?;
         Self::create(protocol, transport, profile, motor, vision)
     }
 }

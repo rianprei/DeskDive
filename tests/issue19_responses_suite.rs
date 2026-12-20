@@ -76,6 +76,7 @@ fn profile(listener: &TcpListener) -> ProfileConfig {
         reasoning_effort: None,
         cache: None,
         voice: None,
+        headers: Default::default(),
     }
 }
 

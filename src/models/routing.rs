@@ -131,6 +131,7 @@ impl ProfileConfig {
             reasoning_effort: None,
             cache: None,
             voice: None,
+            headers: Default::default(),
         }
     }
 
@@ -252,6 +253,7 @@ pub async fn authenticate_realtime(
             "gemini-live" => {
                 let (url, model) = brain::gemini_live::route(profile)?;
                 socket = Transport::new(url.as_str(), Some(key), "x-goog-api-key")?
+                    .with_headers(&profile.headers)?
                     .connect("")
                     .await?;
                 send(&mut socket,serde_json::json!({"setup":{"model":format!("models/{model}"),"generationConfig":{"responseModalities":["AUDIO"]}}})).await?;
@@ -263,6 +265,7 @@ pub async fn authenticate_realtime(
             }
             "openai-realtime" => {
                 socket = Transport::realtime(wire::realtime::route(profile)?, Some(key))?
+                    .with_headers(&profile.headers)?
                     .connect("")
                     .await?;
                 wire::realtime::configure(&mut socket, serde_json::json!({})).await
@@ -270,6 +273,7 @@ pub async fn authenticate_realtime(
             "qwen-omni-realtime" => {
                 socket =
                     Transport::realtime(brain::qwen_omni_realtime::route(profile)?, Some(key))?
+                        .with_headers(&profile.headers)?
                         .connect("")
                         .await?;
                 brain::qwen_omni_realtime::configure(&mut socket, serde_json::json!({})).await
