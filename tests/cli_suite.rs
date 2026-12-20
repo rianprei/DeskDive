@@ -1719,9 +1719,11 @@ fn mcp_without_a_display_allows_discovery_and_refuses_desktop_actions() {
         .collect();
     assert_eq!(frames.len(), 3);
     assert_eq!(frames[0]["result"]["serverInfo"]["name"], "deskdive");
-    for frame in &frames[1..] {
-        assert_eq!(frame["error"]["code"], -32000);
-    }
+    // Observe reports the missing display as an isError tool result, while a
+    // desktop action is a protocol error.
+    assert_eq!(frames[1]["result"]["isError"], true);
+    assert_eq!(frames[1]["result"]["structuredContent"]["status"], "failed");
+    assert_eq!(frames[2]["error"]["code"], -32000);
 }
 
 #[cfg(target_os = "linux")]
