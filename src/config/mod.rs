@@ -466,6 +466,7 @@ impl ProviderConfig {
             api_key_env: self.api_key_env.clone(),
             thinking: self.thinking,
             reasoning_effort: self.reasoning_effort.clone(),
+            voice: None,
         }
     }
 

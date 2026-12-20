@@ -79,6 +79,7 @@ fn profile(listener: &TcpListener, adapter: &str) -> ProfileConfig {
         thinking: None,
         reasoning_effort: None,
         cache: None,
+        voice: None,
     }
 }
 
@@ -1286,6 +1287,7 @@ async fn gemini_live_reports_dns_failure_without_private_details() {
         thinking: None,
         reasoning_effort: None,
         cache: None,
+        voice: None,
     };
     let live = brain::build(&profile, Some("live-test")).unwrap();
     let ctx = Ctx {

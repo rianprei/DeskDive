@@ -51,6 +51,7 @@ async fn grounder_ui_round_trip() {
             thinking: None,
             reasoning_effort: None,
             cache: None,
+            voice: None,
         },
     );
     let models = build_models(&config).unwrap();

@@ -132,7 +132,7 @@ async fn race_addresses(preferred: &[SocketAddr], other: &[SocketAddr]) -> io::R
             Ok(socket) => Ok(socket),
             Err(_) => TcpStream::connect(other).await,
         },
-        _ = tokio::time::sleep(Duration::from_millis(200)) => {
+        _ = tokio::time::sleep(Duration::from_millis(50)) => {
             let fallback = TcpStream::connect(other);
             tokio::pin!(fallback);
             futures::future::select_ok([connect, fallback]).await.map(|(socket, _)| socket)
@@ -190,6 +190,7 @@ impl Transport {
         }
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .tcp_nodelay(true)
             .build()
             .map_err(|_| ModelError::Transport("Cannot initialize HTTP client".into()))?;
         Ok(Self {
@@ -389,10 +390,11 @@ pub(in crate::models) async fn ping(socket: &mut Socket) -> Result<(), ModelErro
 }
 
 pub async fn send(socket: &mut Socket, value: Value) -> Result<(), ModelError> {
-    socket
-        .send(Message::text(value.to_string()))
-        .await
-        .map_err(ws_error)
+    send_raw(socket, value.to_string()).await
+}
+
+pub async fn send_raw(socket: &mut Socket, text: String) -> Result<(), ModelError> {
+    socket.send(Message::text(text)).await.map_err(ws_error)
 }
 
 // Realtime endpoints may echo a credential even in a string error code.

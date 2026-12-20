@@ -52,6 +52,12 @@ pub trait Brain: Send + Sync {
     }
 
     fn open(&self, ctx: Ctx, input: Input<BrainInput>) -> Output<BrainEvent>;
+    /// Pre-warm a reusable session connection while listening for speech.
+    fn warm(&self, _session_id: &str) {}
+    /// Release any parked idle connection for a paused or stopped session.
+    fn close_idle(&self, _session_id: &str) {}
+    /// Inform a duplex brain that capture already has OS/hardware echo cancellation.
+    fn set_hardware_aec(&self, _enabled: bool) {}
 }
 
 pub trait Motor: Send + Sync {
@@ -383,6 +389,8 @@ pub struct ProfileConfig {
     pub api_key_env: Option<String>,
     pub thinking: Option<bool>,
     pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub voice: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -393,6 +401,7 @@ pub struct ModelCapabilities {
     pub brain_video: bool,
     pub continuous_motor: bool,
     pub visual_verification: bool,
+    pub persistent_dialogue: bool,
 }
 
 #[derive(Clone)]

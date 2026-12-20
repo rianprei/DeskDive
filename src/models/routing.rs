@@ -130,6 +130,7 @@ impl ProfileConfig {
             thinking: None,
             reasoning_effort: None,
             cache: None,
+            voice: None,
         }
     }
 
@@ -705,6 +706,7 @@ fn assemble_bundle(
             brain_video: live,
             continuous_motor: matches!(motor_profile.adapter.as_str(), "vla-msgpack" | "aggregate"),
             visual_verification,
+            persistent_dialogue: brain_profile.adapter == "gemini-live",
         },
     })
 }
