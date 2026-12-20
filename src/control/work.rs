@@ -151,7 +151,7 @@ impl Work {
                 // Once the frame names the display holding the active window,
                 // capture that display instead. Scoping is one level deep, so
                 // the second pass cannot recurse.
-                if let Some(scoped) = scope(&observation) {
+                if let Some(scoped) = scope(&observation, request.max_size) {
                     request = scoped;
                     continue;
                 }
@@ -751,7 +751,7 @@ pub(super) fn executed(receipt: Receipt, grounding: Option<Duration>) -> ResultM
 const CAPTURE_LIMIT: (u32, u32) = (1280, 720);
 
 /// Scope an unscoped capture to the display the user is working on.
-fn scope(observation: &Observation) -> Option<CaptureRequest> {
+fn scope(observation: &Observation, max_size: Option<(u32, u32)>) -> Option<CaptureRequest> {
     let focus = observation
         .active_window
         .as_ref()
@@ -768,7 +768,8 @@ fn scope(observation: &Observation) -> Option<CaptureRequest> {
         .or_else(|| observation.monitors.first())?;
     Some(CaptureRequest {
         monitor_id: Some(focus.id.clone()),
-        max_size: Some(CAPTURE_LIMIT),
+        // Keep a caller's bound: scoping must not enlarge the frame.
+        max_size: max_size.or(Some(CAPTURE_LIMIT)),
     })
 }
 
