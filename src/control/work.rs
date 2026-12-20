@@ -142,24 +142,24 @@ impl Work {
     }
 
     pub async fn capture(&mut self, request: CaptureRequest) -> Result<Observation, ControlError> {
-        let mut request = request;
-        loop {
-            let observation = self.capture_raw(request.clone(), None).await?;
-            if request.monitor_id.is_none() {
-                // A virtual-desktop frame squeezes each window's controls down to
-                // a few pixels, which the planner and the motor cannot ground.
-                // Once the frame names the display holding the active window,
-                // capture that display instead. Scoping is one level deep, so
-                // the second pass cannot recurse.
-                if let Some(scoped) = scope(&observation, request.max_size) {
-                    request = scoped;
-                    continue;
-                }
-            }
-            self.capture_request = request;
-            self.last = Some(observation.clone());
+        let observation = self.capture_scoped(request.clone()).await?;
+        // Keep the caller's request: an automatic scope must not pin later turns
+        // to the monitor that happened to be active for this one.
+        self.capture_request = request;
+        self.last = Some(observation.clone());
+        Ok(observation)
+    }
+
+    async fn capture_scoped(&self, request: CaptureRequest) -> Result<Observation, ControlError> {
+        let observation = self.capture_raw(request.clone(), None).await?;
+        // A virtual-desktop frame squeezes each window's controls down to a few
+        // pixels, which the planner and the motor cannot ground. Once the frame
+        // names the display holding the active window, capture that display
+        // instead. Scoping is one level deep, so it cannot recurse.
+        let Some(scoped) = scope(&observation, &request) else {
             return Ok(observation);
-        }
+        };
+        self.capture_raw(scoped, None).await
     }
 
     pub async fn before(&mut self) -> Result<Observation, ControlError> {
@@ -751,7 +751,10 @@ pub(super) fn executed(receipt: Receipt, grounding: Option<Duration>) -> ResultM
 const CAPTURE_LIMIT: (u32, u32) = (1280, 720);
 
 /// Scope an unscoped capture to the display the user is working on.
-fn scope(observation: &Observation, max_size: Option<(u32, u32)>) -> Option<CaptureRequest> {
+fn scope(observation: &Observation, request: &CaptureRequest) -> Option<CaptureRequest> {
+    if request.monitor_id.is_some() || observation.monitors.len() <= 1 {
+        return None;
+    }
     let focus = observation
         .active_window
         .as_ref()
@@ -769,7 +772,7 @@ fn scope(observation: &Observation, max_size: Option<(u32, u32)>) -> Option<Capt
     Some(CaptureRequest {
         monitor_id: Some(focus.id.clone()),
         // Keep a caller's bound: scoping must not enlarge the frame.
-        max_size: max_size.or(Some(CAPTURE_LIMIT)),
+        max_size: request.max_size.or(Some(CAPTURE_LIMIT)),
     })
 }
 

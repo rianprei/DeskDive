@@ -877,7 +877,7 @@ async fn ipc_observation_preserves_monitor_window_and_pointer_geometry() {
         bounds: Some(monitors[0].bounds),
     };
     desktop.set_active_window(Some(window.clone()));
-    desktop.inject_physical(InputKind::Motion { dx: 199., dy: 99. });
+    desktop.inject_physical(InputKind::Motion { dx: 99., dy: 99. });
     let io = Arc::new(Recorder::default());
     let control = io.start_with(desktop, io.io.clone()).await;
     let dir = tempfile::tempdir().unwrap();
