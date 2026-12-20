@@ -701,6 +701,9 @@ async fn destructive_intents_labels_shell_commands_and_chords_only_allow_locate_
         Update::Ready(Action::Key {
             chord: vec!["CTRL".into(), "Backspace".into()],
         }),
+        Update::Ready(Action::Key {
+            chord: vec!["Super".into(), "w".into()],
+        }),
         Update::Ready(Action::Click {
             target: Target::Query("Send email".into()),
             button: MouseButton::Left,
