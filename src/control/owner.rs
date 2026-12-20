@@ -24,6 +24,7 @@ pub(super) mod session;
 use feedback::ActionFeedback;
 use session::Step;
 pub(super) mod review;
+mod wake;
 use review::Pending;
 
 const MAX_AUDIO_CHUNKS: usize = 512;
@@ -122,6 +123,7 @@ pub(super) struct Owner {
     hud_command: Option<Arc<str>>,
     hud_seq: Arc<AtomicU64>,
     has_partial: bool,
+    wake: wake::WakeGate,
     review_observation: Option<u64>,
     instant_turn: bool,
     command_origin: Option<CommandOrigin>,
@@ -195,6 +197,7 @@ impl Owner {
             })
         });
         let hud_auto = config.hud_auto;
+        let wake = wake::WakeGate::new(config.wake_enabled, &config.wake_words);
         Self {
             outcomes: broadcast::channel(16).0,
             budget,
@@ -240,6 +243,7 @@ impl Owner {
             hud_command: None,
             hud_seq: Arc::default(),
             has_partial: false,
+            wake,
             review_observation: None,
             instant_turn: false,
             command_origin: None,

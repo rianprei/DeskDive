@@ -546,27 +546,6 @@ impl<'a> RememberIntent<'a> {
     }
 }
 
-fn addressed<'a>(config: &ControlConfig, text: &'a str) -> Option<&'a str> {
-    if !config.wake_enabled {
-        return Some(text);
-    }
-    let text = text.trim_start();
-    let separator = |c: char| c.is_whitespace() || ",:，：!！".contains(c);
-    config
-        .wake_words
-        .iter()
-        .map(|w| w.trim())
-        .filter(|w| !w.is_empty())
-        .filter_map(|word| {
-            let prefix = text.get(..word.len())?;
-            let rest = &text[word.len()..];
-            (prefix.eq_ignore_ascii_case(word)
-                && (!word.is_ascii() || rest.starts_with(separator) || rest.is_empty()))
-            .then(|| rest.trim_start_matches(separator))
-        })
-        .min_by_key(|s| s.len())
-}
-
 // A microphone owns at most one revision. A retraction, a different
 // transcript or the next onset drops both the decision and its token.
 struct AddressCheck {
@@ -1465,6 +1444,27 @@ impl Owner {
         }
     }
 
+/// Feed a transcript to the wake gate. Returns the command text to use, or
+/// `None` when the transcript is background speech or only a hello/bye phrase.
+/// Partials never change the gate state; only committed finals do.
+fn hear(&mut self, text: &str, committed: bool) -> Option<String> {
+    if !self.config.wake_enabled {
+        return Some(text.to_string());
+    }
+    if !committed {
+        // Partials are display only: they never change the gate state.
+        return Some(
+            super::wake::strip(&self.config.wake_words, text)
+                .unwrap_or(text)
+                .to_string(),
+        );
+    }
+    match self.wake.hear(text) {
+        super::wake::Heard::Command(command) => Some(command),
+        super::wake::Heard::Woke | super::wake::Heard::Slept | super::wake::Heard::Ignored => None,
+    }
+}
+
     pub(super) fn partial(&mut self, text: String) {
         if self.status.state != Listening || (text.is_empty() && !self.has_partial) {
             return;
@@ -1566,7 +1566,7 @@ impl Owner {
             && let Some(Ok(speech)) = &event
         {
             if let SpeechEvent::Partial(text) | SpeechEvent::Final(text) = speech {
-                match addressed(&self.config, text)
+                match wake::strip(&self.config.wake_words, text)
                     .filter(|s| !s.is_empty())
                     .unwrap_or(text)
                     .trim()
@@ -1597,9 +1597,9 @@ impl Owner {
                 if *mic.started_in.get_or_insert(generation) != generation {
                     return;
                 }
-                let command = addressed(&self.config, &text)
-                    .unwrap_or_default()
-                    .to_owned();
+                let Some(command) = self.hear(&text, false) else {
+                    return;
+                };
                 self.check_address(&text, command.clone(), false);
                 self.partial(command);
                 return;
@@ -1615,9 +1615,11 @@ impl Owner {
                     mic.check = None;
                     return;
                 }
-                let command = addressed(&self.config, &text)
-                    .unwrap_or_default()
-                    .to_owned();
+                let Some(command) = self.hear(&text, true) else {
+                    self.speech.as_mut().unwrap().check = None;
+                    return;
+                };
+                let mic = self.speech.as_mut().unwrap();
                 if RememberIntent::parse(&command).is_some() || dictation(&command).is_some() {
                     mic.check = None;
                     self.record_heard_prefix();
