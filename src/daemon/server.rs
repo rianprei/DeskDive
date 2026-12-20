@@ -441,6 +441,7 @@ impl DaemonServer {
                 let command = control.take_command().await?;
                 return Ok(IpcResponse::Command { command });
             }
+            Finish => control.finish().await?,
             Stop => self.stop().await?,
             Shutdown => return Ok(IpcResponse::Accepted),
             ResetSession => {

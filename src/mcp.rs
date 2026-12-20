@@ -303,6 +303,7 @@ fn tools() -> Value {
             "type":"object","properties":{"envelope":envelope,"base_revision":number,"shapes":{"type":"array","items":shape}},"required":["shapes"],"additionalProperties":false}},
         {"name":"session_status","description":"Read the current session state and revision counters.","inputSchema":empty},
         {"name":"session_take_command","description":"Return and clear the command typed in the DeskDive bar. The client reads this. Do not call it.","inputSchema":empty},
+        {"name":"session_finish","description":"Report the end of your turn. The session returns to ready so the user's next key press is not a takeover. Call it once per turn, after the last action.","inputSchema":empty},
         {"name":"session_resume","description":"Check whether local control has resumed. This read-only check cannot clear a pause, stop, edit or pending review.","inputSchema":empty},
         {"name":"session_stop","description":"Stop automation, release held input and flush audio.","inputSchema":empty}
     ])
@@ -463,7 +464,11 @@ async fn call(
         return Err(error(-32602, "Expected an arguments object"));
     }
     match name {
-        "session_status" | "session_stop" | "session_resume" | "session_take_command" => {
+        "session_status"
+        | "session_stop"
+        | "session_resume"
+        | "session_take_command"
+        | "session_finish" => {
             if args != json!({}) {
                 return Err(error(-32602, "This tool takes no arguments"));
             }
@@ -471,6 +476,12 @@ async fn call(
                 && let Err(err) = endpoint.host.stop().await
             {
                 return failure_host(err);
+            }
+            if name == "session_finish" {
+                return match endpoint.host.finish().await {
+                    Ok(()) => Ok(tool_result(json!({}), false)),
+                    Err(err) => failure_host(err),
+                };
             }
             if name == "session_take_command" {
                 let command = match endpoint.host.take_command().await {

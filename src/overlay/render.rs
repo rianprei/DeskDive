@@ -920,7 +920,7 @@ impl Renderer {
                         None => StatusRunning,
                     }
                 }
-                PillState::Ready | PillState::Terminated => {
+                PillState::Ready | PillState::Working | PillState::Terminated => {
                     let path = PathBuilder::from_circle(x, y, 5. * s).unwrap();
                     if *state == PillState::Terminated {
                         fill(&mut p, &path, MUTED);

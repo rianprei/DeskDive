@@ -635,6 +635,8 @@ pub enum OverlayShape {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PillState {
     Ready,
+    /// Ready, while an MCP client works on a command typed in the Pill.
+    Working,
     Listening,
     Running,
     Paused,

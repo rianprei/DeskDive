@@ -33,6 +33,7 @@ impl PillState {
     pub fn status(&self) -> &'static str {
         match self {
             Self::Ready => STATUS_READY,
+            Self::Working => STATUS_WORKING,
             Self::Listening => STATUS_LISTENING,
             Self::Running => STATUS_RUNNING,
             Self::Paused => STATUS_PAUSED,

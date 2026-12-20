@@ -292,7 +292,7 @@ impl Chrome {
         let mut model = self.model.clone();
         use crate::control::SessionState;
         model.session_state.get_or_insert(match pill {
-            PillState::Ready => SessionState::Ready,
+            PillState::Ready | PillState::Working => SessionState::Ready,
             PillState::Listening => SessionState::Listening,
             PillState::Running => SessionState::Running,
             PillState::Paused => SessionState::Paused,

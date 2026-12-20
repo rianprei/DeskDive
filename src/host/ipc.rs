@@ -68,7 +68,11 @@ impl IpcHost {
     pub async fn command(&self, request: IpcRequest) -> Result<Option<CommandOutcome>, HostError> {
         if !matches!(
             request,
-            IpcRequest::Prompt { .. } | IpcRequest::Pause | IpcRequest::Resume | IpcRequest::Stop
+            IpcRequest::Prompt { .. }
+                | IpcRequest::Pause
+                | IpcRequest::Resume
+                | IpcRequest::Stop
+                | IpcRequest::Finish
         ) {
             return Err(HostError::Invalid("Expected session command".into()));
         }
@@ -181,6 +185,10 @@ impl Host for IpcHost {
                 )),
             }
         })
+    }
+
+    fn finish(&self) -> BoxFuture<'_, Result<(), HostError>> {
+        Box::pin(self.command(IpcRequest::Finish).map_ok(drop))
     }
 
     fn reset_session(&self) -> BoxFuture<'_, Result<SessionResetOutcome, HostError>> {

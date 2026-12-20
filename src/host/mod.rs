@@ -190,4 +190,7 @@ pub trait Host: Send + Sync {
     fn reset_session(&self) -> BoxFuture<'_, Result<SessionResetOutcome, HostError>>;
     /// Command typed in the HUD for the MCP client, if one is waiting. Takes it.
     fn take_command(&self) -> BoxFuture<'_, Result<Option<String>, HostError>>;
+    /// The MCP client finished its turn: a running session with nothing in
+    /// flight returns to ready, so the next key press is not a takeover.
+    fn finish(&self) -> BoxFuture<'_, Result<(), HostError>>;
 }

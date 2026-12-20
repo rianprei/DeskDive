@@ -139,7 +139,34 @@ impl Owner {
             return;
         }
         self.status.hud_command = Some(text);
+        // The Pill reads Working until the client reports the end of its turn,
+        // so the user can see that the command went somewhere.
+        self.status.client_busy = true;
         let _ = self.resume().await;
+    }
+
+    /// The client finished its turn. Between turns the session is ready, not
+    /// running, so ordinary keyboard and mouse use is not a takeover.
+    pub(super) async fn finish(&mut self) -> Result<(), ControlError> {
+        if self.status.state == Reviewing {
+            return Err(ControlError::Blocked(Reviewing));
+        }
+        let was_busy = std::mem::take(&mut self.status.client_busy);
+        // DeskDive's own brain ends its turns in finish_if_idle. Only a session
+        // driven from outside is left running with nothing in flight.
+        let idle = self.status.state == Running
+            && self.job.is_none()
+            && self.dialogue.is_none()
+            && !self.instant_turn;
+        if idle {
+            self.repeats.reset();
+            self.status.state = Ready;
+            self.listen();
+        }
+        if idle || was_busy {
+            self.present().await?;
+        }
+        Ok(())
     }
 
     pub(super) async fn resume(&mut self) -> Result<(), ControlError> {
@@ -266,6 +293,7 @@ impl Owner {
         self.status.scene_revision += 1;
         self.status.state = state;
         self.status.review_id = None;
+        self.status.client_busy = false;
         if let Some(pending) = &self.pending {
             if let Some(lease) = pending.grant {
                 self.authority.release(lease.id);

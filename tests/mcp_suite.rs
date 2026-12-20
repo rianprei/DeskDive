@@ -57,13 +57,14 @@ async fn handshake_and_tool_discovery_are_one_frame_per_request_and_silent_for_n
     assert!(replies[0]["result"]["capabilities"]["tools"].is_object());
     assert_eq!(replies[1]["id"], 42);
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), 8);
     for name in [
         "desktop_observe",
         "desktop_act",
         "overlay_annotate",
         "session_status",
         "session_take_command",
+        "session_finish",
         "session_resume",
         "session_stop",
     ] {
@@ -1230,6 +1231,12 @@ async fn hud_handoff_keeps_the_typed_command_for_the_mcp_host() {
     .await
     .expect("handoff did not store the command");
     assert_eq!(status.state, SessionState::Ready);
+    // The Pill says Working until the client reports the end of its turn.
+    assert!(status.client_busy);
+    assert_eq!(
+        io.scenes.lock().unwrap().last().unwrap().pill,
+        deskdive::overlay::PillState::Working
+    );
     assert!(io.brain_inputs.lock().unwrap().is_empty());
     let replies = exchange(
         &control,
@@ -1246,6 +1253,16 @@ async fn hud_handoff_keeps_the_typed_command_for_the_mcp_host() {
     );
     assert!(replies[1]["result"]["structuredContent"]["command"].is_null());
     assert!(replies[2]["result"]["structuredContent"]["hud_command"].is_null());
+    // A finished turn is ready again: taking the command did not end it.
+    let replies = exchange(&control, &[call(4, "session_finish", json!({}))]).await;
+    assert!(replies[0]["result"].get("error").is_none(), "{}", replies[0]);
+    let status = control.status().await.unwrap();
+    assert!(!status.client_busy);
+    assert_eq!(status.state, SessionState::Ready);
+    assert_eq!(
+        io.scenes.lock().unwrap().last().unwrap().pill,
+        deskdive::overlay::PillState::Ready
+    );
     control.stop().await.unwrap();
     control.begin_edit().await.unwrap();
     io.hud.push(deskdive::overlay::OverlayEvent::SubmitCommand(

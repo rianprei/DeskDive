@@ -390,6 +390,9 @@ pub struct ControlStatus {
     /// with `session_take_command`. Absent when nothing is waiting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hud_command: Option<String>,
+    /// The client took a HUD command and has not called `session_finish` yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub client_busy: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -544,6 +547,7 @@ enum Control {
     ),
     ReleaseGrant(GrantId, Option<Reply<()>>),
     TakeCommand(Reply<Option<String>>),
+    Finish(Reply<()>),
 }
 
 enum Request {
@@ -796,6 +800,12 @@ impl ControlHandle {
 
     pub async fn resume(&self) -> Result<(), ControlError> {
         ask(&self.controls, Control::Resume).await
+    }
+
+    /// The client's turn is over. A session left running would read the
+    /// user's next key press as a takeover and pause.
+    pub async fn finish(&self) -> Result<(), ControlError> {
+        ask(&self.controls, Control::Finish).await
     }
 
     pub async fn pause(&self) -> Result<(), ControlError> {

@@ -210,6 +210,7 @@ impl Owner {
                 execution_epoch: ExecutionEpoch(1),
                 grant_owner: None,
                 hud_command: None,
+                client_busy: false,
             },
             token: CancellationToken::new(),
             job: None,
@@ -564,6 +565,9 @@ impl Owner {
                 let taken = self.status.hud_command.take();
                 let _ = reply.send(Ok(taken));
             }
+            Control::Finish(reply) => {
+                let _ = reply.send(self.finish().await);
+            }
             Control::Interrupt(envelope, update, reply) => {
                 let destination = Destination {
                     caller: Some(reply),
@@ -853,6 +857,7 @@ impl Owner {
 
     fn scene(&self) -> Scene {
         let pill = match self.status.state {
+            Ready if self.status.client_busy => PillState::Working,
             Ready => PillState::Ready,
             Listening => PillState::Listening,
             Running => PillState::Running,
