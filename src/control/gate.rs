@@ -198,6 +198,12 @@ pub(super) fn local_command(text: &str) -> bool {
 }
 
 fn shell(text: &str) -> bool {
+    deny_readings(text)
+        .iter()
+        .any(|reading| shell_words(reading))
+}
+
+fn shell_words(text: &str) -> bool {
     text.to_ascii_lowercase()
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
         .any(|word| {
@@ -223,6 +229,197 @@ fn shell(text: &str) -> bool {
                     | "grant"
             )
         })
+}
+
+/// The text as the shell may read it: every distinct reading of the same typed
+/// text, so undoing an obfuscation can only add a deny, never lose one.
+fn deny_readings(text: &str) -> Vec<String> {
+    let spaced = split_continuations(text)
+        .replace("${IFS}", " ")
+        .replace("$IFS", " ");
+    let joined = join_continuations(text);
+    let mut out = Vec::new();
+    for base in [spaced, joined] {
+        let decoded = ansi_c(&base);
+        for reading in [base, decoded] {
+            let reading = unquote(&reading);
+            out.push(unescape(&reading));
+            out.push(reading);
+        }
+    }
+    out
+}
+
+/// A backslash before a line break continues the command; the shell joins the
+/// lines with nothing between them ("su" Return "do" is "sudo").
+fn join_continuations(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && matches!(chars.peek(), Some('\n' | '\r')) {
+            while matches!(chars.peek(), Some('\n' | '\r')) {
+                chars.next();
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The same continuation kept as a space, so "sudo \" Return "ls" still reads
+/// as sudo followed by its arguments.
+fn split_continuations(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && matches!(chars.peek(), Some('\n' | '\r')) {
+            while matches!(chars.peek(), Some('\n' | '\r')) {
+                chars.next();
+            }
+            out.push(' ');
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Decodes bash ANSI-C quoting ($'\x72'm is rm). A NUL escape drops the rest of
+/// its string, as bash does; an unterminated string stays as typed.
+fn ansi_c(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("$'") {
+        out.push_str(&rest[..start]);
+        rest = &rest[start + 2..];
+        loop {
+            let Some(c) = rest.chars().next() else {
+                return out;
+            };
+            if c == '\'' {
+                rest = &rest[1..];
+                break;
+            }
+            if c != '\\' {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+                continue;
+            }
+            let (ch, used) = ansi_escape(rest);
+            rest = &rest[used..];
+            if ch == '\0' {
+                rest = rest.find('\'').map_or("", |i| &rest[i + 1..]);
+                break;
+            }
+            out.push(ch);
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// One escape of an ANSI-C body, with how many bytes of tail it used. Tail
+/// starts with the backslash. An unknown escape keeps its character.
+fn ansi_escape(tail: &str) -> (char, usize) {
+    let bytes = tail.as_bytes();
+    if bytes.len() < 2 {
+        return ('\\', 1);
+    }
+    let c = bytes[1] as char;
+    let simple = match c {
+        'a' => Some('\x07'),
+        'b' => Some('\x08'),
+        'e' | 'E' => Some('\x1b'),
+        'f' => Some('\x0c'),
+        'n' => Some('\n'),
+        'r' => Some('\r'),
+        't' => Some('\t'),
+        'v' => Some('\x0b'),
+        '\\' => Some('\\'),
+        '\'' => Some('\''),
+        '"' => Some('"'),
+        '?' => Some('?'),
+        _ => None,
+    };
+    if let Some(ch) = simple {
+        return (ch, 2);
+    }
+    let (base, max, start) = match c {
+        'x' => (16, 2, 2),
+        'u' => (16, 4, 2),
+        'U' => (16, 8, 2),
+        '0'..='7' => (8, 3, 1),
+        _ => return (c, 2),
+    };
+    let mut value = 0u32;
+    let mut used = 0;
+    for &b in &bytes[start..] {
+        let Some(digit) = (b as char).to_digit(base) else {
+            break;
+        };
+        value = value.saturating_mul(base).saturating_add(digit);
+        used += 1;
+        if used == max {
+            break;
+        }
+    }
+    if used == 0 {
+        return (c, 2);
+    }
+    (char::from_u32(value).unwrap_or('\u{fffd}'), start + used)
+}
+
+/// Quotes inside or around a bare word vanish in the shell: ba''sh is bash.
+fn unquote(text: &str) -> String {
+    text.chars().filter(|c| !matches!(c, '\'' | '"')).collect()
+}
+
+/// The shell drops a backslash before a letter, digit, - . or /: s\udo is sudo.
+/// Not before _: sudo\_ stays the word sudo_.
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\'
+            && chars
+                .peek()
+                .is_some_and(|n| n.is_ascii_alphanumeric() || matches!(n, '.' | '/' | '-'))
+        {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Whether a $'...' escape decodes to an ASCII letter or digit, the stuff of a
+/// command name ($'\x73'udo). Such text is reviewed even when the deny list does
+/// not name the command.
+fn ansi_c_spells_command(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(start) = rest.find("$'") {
+        rest = &rest[start + 2..];
+        loop {
+            let Some(c) = rest.chars().next() else {
+                return false;
+            };
+            if c == '\'' {
+                rest = &rest[1..];
+                break;
+            }
+            if c != '\\' {
+                rest = &rest[c.len_utf8()..];
+                continue;
+            }
+            let (ch, used) = ansi_escape(rest);
+            if ch.is_ascii_alphanumeric() {
+                return true;
+            }
+            rest = &rest[used..];
+        }
+    }
+    false
 }
 
 pub(super) fn destructive(label: &str) -> bool {
@@ -356,10 +553,15 @@ pub(super) fn requires_review(update: &Update) -> bool {
                     *key,
                     "delete" | "del" | "backspace" | "enter" | "return" | "kp_enter"
                 ) || (command && matches!(*key, "w" | "q"))
+                    || ((keys.contains(&"win") || keys.contains(&"super"))
+                        && matches!(*key, "r" | "l"))
                     || (keys.contains(&"alt") && *key == "f4")
+                    || (keys.contains(&"ctrl") && *key == "f4")
             })
         }
-        Update::Ready(Action::Text(text)) => shell(text) || has_control_key(text),
+        Update::Ready(Action::Text(text)) => {
+            shell(text) || has_control_key(text) || ansi_c_spells_command(text)
+        }
         Update::Ready(
             Action::Click {
                 target: Target::Query(label),
@@ -382,10 +584,23 @@ pub(super) fn requires_review(update: &Update) -> bool {
                 || destructive(expected_effect)
                 || (intent.eq_ignore_ascii_case("clipboard_paste") && has_control_key(target))
         }
-        Update::Block(block) => block
-            .steps()
-            .iter()
-            .any(|step| requires_review(&Update::Ready(step.clone().into()))),
+        Update::Block(block) => {
+            let steps = block.steps();
+            // A command split across steps is only visible joined.
+            let joined = steps
+                .iter()
+                .map(|step| match step {
+                    ActionBlockStep::TypeText { text } => text.clone(),
+                    ActionBlockStep::PressKey { chord } => chord.join("+"),
+                    _ => String::new(),
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            steps
+                .iter()
+                .any(|step| requires_review(&Update::Ready(step.clone().into())))
+                || shell(&joined)
+        }
         _ => false,
     }
 }
@@ -715,6 +930,37 @@ mod tests {
     }
 
     #[test]
+    fn shell_obfuscation_cannot_hide_a_deny() {
+        for text in [
+            "rm -rf /",
+            "RM -RF /",
+            r"r\m -rf /",
+            r"rm$IFS-rf$IFS/",
+            r"rm${IFS}-rf /",
+            r#"ba''sh -c 'rm -rf /'"#,
+            "su\\\n-do rm -rf /",
+            r"$'\x72'm -rf /",
+            r"$'\162'm -rf /",
+            r"ch''mod 777 file",
+            r"shred -u file",
+        ] {
+            assert!(shell(text), "{text:?} must read as a deny");
+        }
+        for text in ["echo hello", "git status", "ls -la", "format document"] {
+            assert!(!shell(text), "{text:?} must stay allowed");
+        }
+    }
+
+    #[test]
+    fn ansi_c_escape_spelling_a_command_name_asks() {
+        assert!(ansi_c_spells_command(r"$'\x73'udo ls"));
+        assert!(ansi_c_spells_command(r"$'\163'h"));
+        assert!(!ansi_c_spells_command(r"$'It\x27s'"));
+        assert!(!ansi_c_spells_command(r"cut -d $'\x3a'"));
+        assert!(!ansi_c_spells_command(r"echo $'\n'"));
+    }
+
+    #[test]
     fn recheck_ignores_isolated_vertical_caret_blink_but_blocks_other_edits() {
         let base = image::RgbaImage::from_pixel(64, 48, image::Rgba([10, 10, 10, 255]));
         let before = obs_with(base.clone());
@@ -1000,6 +1246,28 @@ mod tests {
             button,
             count,
         })
+    }
+
+    #[test]
+    fn a_command_split_across_block_steps_still_asks() {
+        let block = |steps| Update::Block(ActionBlock::new(steps).unwrap());
+        assert!(requires_review(&block(vec![
+            ActionBlockStep::TypeText { text: "rm".into() },
+            ActionBlockStep::PressKey {
+                chord: vec!["space".into()]
+            },
+            ActionBlockStep::TypeText {
+                text: "-rf /".into()
+            },
+        ])));
+        assert!(!requires_review(&block(vec![
+            ActionBlockStep::TypeText {
+                text: "echo hello".into()
+            },
+            ActionBlockStep::PressKey {
+                chord: vec!["space".into()]
+            },
+        ])));
     }
 
     #[test]

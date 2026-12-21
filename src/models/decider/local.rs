@@ -288,12 +288,36 @@ fn sensitive(text: &str) -> bool {
         "trash",
         "reset",
     ];
+    // Stems of fields and buttons that act on data, money or identity, in the
+    // scripts the UI ships in. Matched as substrings: a false match only costs
+    // one decider call.
+    let stems = [
+        // password, user, sign-in, email, account
+        "pass", "pwd", "contrase", "senha", "kennw", "user", "benutzer", "usuari",
+        "login", "signin", "anmeld", "konto", "compte", "cuenta",
+        // card, bank, payment
+        "card", "karte", "tarjeta", "cartão", "iban", "bank", "credit", "debit",
+        "billing", "zahlung", "paiement", "pagamento", "payment", "pagar", "enviar",
+        "transfer", "confirm",
+        // codes, verification, security
+        "code", "código", "codigo", "otp", "verif", "bestätig", "secur", "sicher",
+        "token", "secret", "geheim", "segredo",
+        // identity, recovery
+        "seed", "recover", "recuper", "mnemonic", "wallet", "phone", "telefon",
+        "address", "adress", "passport", "ssn", "cpf",
+    ];
+    // ru, ar, hi, zh, ja, ko
+    let other = [
+        "пароль", "код", "карт", "счет", "счёт", "оплат", "подтвержд",
+        "رمز", "كلمة المرور", "بطاق", "حساب", "تحقق",
+        "कोड", "पासवर्ड", "कार्ड", "खाता", "सत्यापन",
+        "密码", "密碼", "验证", "驗證", "卡", "码", "碼", "账户", "帳戶",
+        "パスワード", "コード", "カード", "確認", "認証",
+        "비밀번호", "코드", "카드", "인증",
+    ];
     text.split_whitespace().any(|word| terms.contains(&word))
-        || [
-            "删除", "清空", "支付", "转账", "发送", "确认", "提交", "覆盖",
-        ]
-        .iter()
-        .any(|word| text.contains(word))
+        || stems.iter().any(|stem| text.contains(stem))
+        || other.iter().any(|word| text.contains(word))
 }
 
 fn risky(input: &RiskInput) -> bool {
@@ -337,6 +361,24 @@ fn risky(input: &RiskInput) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sensitive_reads_stems_in_several_scripts() {
+        for text in [
+            "Senha do banco",
+            "Kartennummer",
+            "パスワードを入力",
+            "请输入验证码",
+            "رمز البطاقة",
+            "Пароль",
+            "Confirmar transferencia",
+        ] {
+            assert!(sensitive(text), "{text}");
+        }
+        for text in ["Open settings", "Chapter 3", "Copy link"] {
+            assert!(!sensitive(text), "{text}");
+        }
+    }
 
     #[test]
     fn classify_strips_stacked_polite_prefixes_in_any_order() {
