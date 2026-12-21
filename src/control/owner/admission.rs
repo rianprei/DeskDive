@@ -66,6 +66,8 @@ pub(super) struct SafetyAdmission {
     pub review_id: u64,
     pub timeout: Duration,
     pub repeated: bool,
+    /// A Return over the tracked typed line reads as a command or overflowed.
+    pub typed_floor: bool,
     pub visual_context: bool,
 }
 
@@ -98,7 +100,7 @@ impl SafetyAdmission {
         } else if gate::single_backspace(update) {
             !gate::editable(&work.capture(work.capture_request.clone()).await?)
         } else {
-            gate::requires_review(update)
+            gate::requires_review(update) || self.typed_floor
         };
         // A decider never receives an opportunity to waive the mandatory floor.
         if !floor {

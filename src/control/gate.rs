@@ -534,6 +534,62 @@ fn has_control_key(text: &str) -> bool {
     text.contains(['\r', '\n', '\x08', '\x7f'])
 }
 
+/// Freefall's TypedLine: text typed since the last Return. A Return re-checks
+/// the whole line, so a command split across turns is only visible joined.
+/// Tracking can only add review, never remove it.
+#[derive(Default)]
+pub(super) struct TypedLine {
+    text: String,
+    overflow: bool,
+}
+
+impl TypedLine {
+    const CAP: usize = 4000;
+
+    pub fn push(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        // Fragments join on a boundary: "rm" + "-rf /" must read as "rm -rf /".
+        if !self.text.is_empty()
+            && !self.text.ends_with(char::is_whitespace)
+            && !text.starts_with(char::is_whitespace)
+        {
+            self.text.push(' ');
+        }
+        self.text.push_str(text);
+        if self.text.len() > Self::CAP {
+            let cut = self.text.len() - Self::CAP;
+            self.text.drain(..cut);
+            self.overflow = true;
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.text.clear();
+        self.overflow = false;
+    }
+
+    /// A Return over an overflowing line, or a line that reads as a command,
+    /// asks.
+    pub fn asks(&self) -> bool {
+        self.overflow || shell(&self.text) || has_control_key(&self.text)
+    }
+}
+
+/// Return, Enter and the terminal line-run chords Control+M and Control+J.
+pub(super) fn is_return_chord(chord: &[String]) -> bool {
+    let keys: Vec<String> = chord.iter().map(|key| key.to_ascii_lowercase()).collect();
+    let is = |expected: &[&str]| keys.iter().map(String::as_str).eq(expected.iter().copied());
+    is(&["enter"])
+        || is(&["return"])
+        || is(&["kp_enter"])
+        || is(&["control", "m"])
+        || is(&["ctrl", "m"])
+        || is(&["control", "j"])
+        || is(&["ctrl", "j"])
+}
+
 pub(super) fn requires_review(update: &Update) -> bool {
     match update {
         Update::Ready(Action::Key { chord }) => {
@@ -1246,6 +1302,51 @@ mod tests {
             button,
             count,
         })
+    }
+
+    #[test]
+    fn typed_line_joins_fragments_and_asks_on_a_command() {
+        let mut line = gate::TypedLine::default();
+        assert!(!line.asks());
+        line.push("echo");
+        assert!(!line.asks());
+        line.push("hello");
+        assert!(!line.asks(), "the joined line is benign");
+        line.clear();
+        line.push("rm");
+        line.push("-rf /");
+        assert!(line.asks(), "the joined line reads as a command");
+        line.clear();
+        assert!(!line.asks());
+    }
+
+    #[test]
+    fn typed_line_overflow_always_asks() {
+        let mut line = gate::TypedLine::default();
+        line.push(&"a".repeat(4001));
+        assert!(line.asks(), "an overflowing line asks");
+        line.clear();
+        assert!(!line.asks());
+    }
+
+    #[test]
+    fn return_chords_cover_enter_and_terminal_line_runs() {
+        for chord in [
+            vec!["return".to_string()],
+            vec!["Enter".to_string()],
+            vec!["kp_enter".to_string()],
+            vec!["ctrl".to_string(), "m".to_string()],
+            vec!["control".to_string(), "J".to_string()],
+        ] {
+            assert!(gate::is_return_chord(&chord), "{chord:?}");
+        }
+        for chord in [
+            vec!["space".to_string()],
+            vec!["ctrl".to_string(), "r".to_string()],
+            vec!["shift".to_string(), "return".to_string()],
+        ] {
+            assert!(!gate::is_return_chord(&chord), "{chord:?}");
+        }
     }
 
     #[test]

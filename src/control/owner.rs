@@ -119,6 +119,7 @@ pub(super) struct Owner {
     bytes_avoided: u64,
     block: Option<block::BlockRun>,
     repeats: gate::RepeatGuard,
+    typed_line: gate::TypedLine,
     pending: Option<Pending>,
     active_command: Option<ToolCall>,
     hud_command: Option<Arc<str>>,
@@ -175,7 +176,6 @@ impl Owner {
         models: ModelBundle,
         runtime: ControlRuntime,
     ) -> Self {
-
         let events = broadcast::channel(256).0;
         // A bound session meter checks each route at dispatch, including its FreeLocal exemption.
         let brain_limit = config
@@ -250,6 +250,7 @@ impl Owner {
             bytes_avoided: 0,
             block: None,
             repeats: gate::RepeatGuard::default(),
+            typed_line: gate::TypedLine::default(),
             pending: None,
             active_command: None,
             hud_command: None,
@@ -803,7 +804,6 @@ impl Owner {
             let _ = self.interrupt(Paused).await;
         }
     }
-
 
     pub(super) fn refresh_local_panel(&self) {
         if !self.runtime.handle_panel_locally {
@@ -1391,6 +1391,8 @@ impl Owner {
             repeated: reply.tool.is_some()
                 && gate::acts_on_desktop(&update)
                 && self.repeats.blocks(&update, repeat_bounds),
+            typed_floor: matches!(&update, Update::Ready(Action::Key { chord }) if gate::is_return_chord(chord))
+                && self.typed_line.asks(),
             visual_context: self.last.is_none()
                 || self.dialogue.is_some()
                 || self.client_observation.is_some(),
@@ -1429,6 +1431,29 @@ impl Owner {
         }
         if !matches!(update, Update::Begin(_) | Update::Delta(_)) {
             self.active_step = Step::new(&update, approval.is_some());
+        }
+        // Freefall's TypedLine: a Return re-checks the whole line typed since
+        // it, so a command split across turns is only visible joined.
+        match &update {
+            Update::Ready(Action::Text(text)) => self.typed_line.push(text),
+            Update::Ready(Action::Key { chord }) if gate::is_return_chord(chord) => {
+                self.typed_line.clear()
+            }
+            Update::Ready(Action::Clear) | Update::Ready(Action::Stop) | Update::Cancelled(_) => {
+                self.typed_line.clear()
+            }
+            Update::Block(block) => {
+                for step in block.steps() {
+                    match step {
+                        ActionBlockStep::TypeText { text } => self.typed_line.push(text),
+                        ActionBlockStep::PressKey { chord } if gate::is_return_chord(chord) => {
+                            self.typed_line.clear()
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
         }
         let mut work = self.work_for(&reply);
         let instant = self.instant_turn;

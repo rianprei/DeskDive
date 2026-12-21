@@ -119,6 +119,7 @@ impl Owner {
         self.spending_limit_reached();
         self.review_ctrl = false;
         self.progress = gate::ProgressGuard::default();
+        self.typed_line.clear();
         self.command_acted = false;
         self.models
             .brain
