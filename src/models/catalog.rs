@@ -111,6 +111,7 @@ impl EnginePresetId {
 pub enum WireProtocol {
     OpenAiChat,
     OpenAiResponses,
+    Codex,
     OpenAiRealtime,
     OpenAiDecisions,
     OpenAiTranscribe,
@@ -137,6 +138,7 @@ impl WireProtocol {
             "openai-chat" | "openai-compat" | "openai-compatible" | "openai-grounding"
             | "cloud-verify" => Some(Self::OpenAiChat),
             "openai-responses" | "responses" => Some(Self::OpenAiResponses),
+            "openai-codex" | "codex" => Some(Self::Codex),
             "openai-realtime" | "realtime" => Some(Self::OpenAiRealtime),
             "openai-decisions" | "decisions" => Some(Self::OpenAiDecisions),
             "openai-transcribe" | "openai-transcription" | "openai-stt" | "whisper" => {
@@ -159,6 +161,7 @@ impl WireProtocol {
         match self {
             Self::OpenAiChat => "openai-chat",
             Self::OpenAiResponses => "openai-responses",
+            Self::Codex => "openai-codex",
             Self::OpenAiRealtime => "openai-realtime",
             Self::OpenAiDecisions => "openai-decisions",
             Self::OpenAiTranscribe => "openai-transcribe",
@@ -178,6 +181,7 @@ impl WireProtocol {
         match self {
             Self::OpenAiChat => "openai-compat",
             Self::OpenAiResponses => "openai-responses",
+            Self::Codex => "openai-codex",
             Self::OpenAiRealtime => "openai-realtime",
             Self::OpenAiDecisions => "openai-decisions",
             Self::OpenAiTranscribe => "openai-transcribe",
@@ -431,6 +435,7 @@ impl Catalog {
                 WireProtocol::OpenAiChat
             }
             "openai-responses" => WireProtocol::OpenAiResponses,
+            "openai-codex" => WireProtocol::Codex,
             "openai-realtime" => WireProtocol::OpenAiRealtime,
             "openai-decisions" => WireProtocol::OpenAiDecisions,
             "openai-transcribe" | "openai-transcription" | "openai-stt" | "whisper" => {
@@ -522,6 +527,7 @@ impl Catalog {
                     ) && matches!(role, CapabilityRole::Speech | CapabilityRole::Motor))
                 }
                 WireProtocol::OpenAiResponses
+                | WireProtocol::Codex
                 | WireProtocol::AnthropicMessages
                 | WireProtocol::GeminiHttp => {
                     matches!(
@@ -584,6 +590,7 @@ impl Catalog {
                     | "openai-compat"
                     | "openai-compatible"
                     | "openai-responses"
+                    | "openai-codex"
                     | "openai-realtime"
                     | "anthropic"
                     | "deepseek"
@@ -824,6 +831,7 @@ pub(crate) fn resolve_endpoint(
             | WireProtocol::OpenAiDecisions
             | WireProtocol::OpenAiTranscribe,
         ) => Some("https://api.openai.com/v1"),
+        (_, WireProtocol::Codex) => Some(crate::models::codex_auth::CODEX_BASE_URL),
         _ => None,
     };
     default
@@ -991,6 +999,7 @@ fn capabilities_for(engine: EnginePresetId, protocol: WireProtocol) -> Capabilit
         },
         WireProtocol::OpenAiChat
         | WireProtocol::OpenAiResponses
+        | WireProtocol::Codex
         | WireProtocol::AnthropicMessages
         | WireProtocol::GeminiHttp => Capabilities {
             vision_input: true,
