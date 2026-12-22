@@ -1,5 +1,5 @@
 //! Shared transport for model streams. Dropping a stream drops its producer and socket.
-use std::{collections::BTreeMap, future::Future, io, net::SocketAddr, time::Duration};
+use std::{collections::BTreeMap, future::Future, io, net::SocketAddr, sync::Arc, time::Duration};
 
 use futures::{
     FutureExt, SinkExt, StreamExt, TryStreamExt,
@@ -145,6 +145,10 @@ pub struct Transport {
     client: Client,
     base: Url,
     headers: HeaderMap,
+    /// Opt-in per-request Authorization override. None (every existing
+    /// provider) keeps the static header set at construction; the Codex
+    /// provider supplies a closure reading its refreshed OAuth cache.
+    dynamic_auth: Option<Arc<dyn Fn() -> Option<String> + Send + Sync>>,
 }
 
 impl std::fmt::Debug for Transport {
@@ -197,12 +201,24 @@ impl Transport {
             client,
             base,
             headers,
+            dynamic_auth: None,
         })
     }
 
     pub fn with_headers(mut self, headers: &BTreeMap<String, String>) -> Result<Self, ModelError> {
         add_headers(&mut self.headers, headers)?;
         Ok(self)
+    }
+
+    /// Replace the static authorization header with a per-request token.
+    /// The Codex provider uses this: its OAuth access token expires and
+    /// refreshes, so the header is read from the token cache per request.
+    pub fn with_dynamic_auth(
+        mut self,
+        provider: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    ) -> Self {
+        self.dynamic_auth = Some(provider);
+        self
     }
 
     pub(in crate::models) fn realtime(url: Url, key: Option<&str>) -> Result<Self, ModelError> {
@@ -229,9 +245,20 @@ impl Transport {
     }
 
     pub fn post(&self, path: &str) -> RequestBuilder {
-        self.client
-            .post(self.url(path))
-            .headers(self.headers.clone())
+        let builder = self.client.post(self.url(path)).headers(self.headers.clone());
+        let Some(provider) = &self.dynamic_auth else {
+            return builder;
+        };
+        let Some(token) = provider() else {
+            return builder;
+        };
+        match HeaderValue::from_str(&format!("Bearer {token}")) {
+            Ok(mut value) => {
+                value.set_sensitive(true);
+                builder.header(HeaderName::from_static("authorization"), value)
+            }
+            Err(_) => builder,
+        }
     }
 
     pub async fn connect(&self, path: &str) -> Result<Socket, ModelError> {
