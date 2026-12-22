@@ -1,5 +1,7 @@
 //! Fixed native launchers only. Never pass model text to a command interpreter
 //! or let a child inherit the MCP transport.
+#[cfg(target_os = "linux")]
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use tokio::process::Command;
@@ -138,6 +140,204 @@ fn browser(name: &str) -> bool {
     )
 }
 
+/// Browser product names that may not match a desktop entry exactly. Used only
+/// as a fallback so "open Firefox" still opens the default browser when Firefox
+/// is not installed.
+fn browser_product(name: &str) -> bool {
+    let name = name
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .to_lowercase();
+    browser(&name)
+        || name.split(|c: char| !c.is_alphanumeric()).any(|word| {
+            matches!(
+                word,
+                "browser"
+                    | "navegador"
+                    | "firefox"
+                    | "mozilla"
+                    | "chrome"
+                    | "chromium"
+                    | "brave"
+                    | "edge"
+                    | "opera"
+                    | "vivaldi"
+                    | "safari"
+            )
+        })
+}
+
+#[cfg(target_os = "linux")]
+fn linux_app_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(dir) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        roots.push(PathBuf::from(dir).join("applications"));
+    } else if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        roots.push(PathBuf::from(home).join(".local/share/applications"));
+    }
+    let dirs = std::env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    roots.extend(
+        dirs.split(':')
+            .filter(|dir| !dir.is_empty())
+            .map(|dir| PathBuf::from(dir).join("applications")),
+    );
+    roots
+}
+
+#[cfg(target_os = "linux")]
+fn app_name_score(name: &str, query: &str) -> Option<u8> {
+    let name = name
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .to_lowercase();
+    if name.is_empty() {
+        return None;
+    }
+    if name == query {
+        return Some(0);
+    }
+    if let Some(rest) = name.strip_prefix(query)
+        && (rest.starts_with(' ') || rest.starts_with('(') || rest.starts_with('-'))
+    {
+        return Some(1);
+    }
+    if let Some(rest) = query.strip_prefix(&name)
+        && rest.starts_with(' ')
+    {
+        return Some(2);
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn consider_app_score(best: &mut Option<u8>, value: &str, query: &str, weight: u8) {
+    if let Some(score) = app_name_score(value, query) {
+        let score = score.saturating_add(weight);
+        if best.is_none_or(|current| score < current) {
+            *best = Some(score);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn desktop_entry_score(path: &Path, id: &str, query: &str) -> Option<u8> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut best = None;
+    consider_app_score(&mut best, id, query, 0);
+    let mut kind = "";
+    let mut hidden = false;
+    let mut no_display = false;
+    let mut in_entry = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        match key {
+            "Type" => kind = value,
+            "Hidden" => hidden = value.eq_ignore_ascii_case("true"),
+            "NoDisplay" => no_display = value.eq_ignore_ascii_case("true"),
+            "Name" => consider_app_score(&mut best, value, query, 0),
+            "GenericName" => consider_app_score(&mut best, value, query, 3),
+            "Keywords" => {
+                for keyword in value.split(';') {
+                    consider_app_score(&mut best, keyword, query, 1);
+                }
+            }
+            "Exec" => {
+                if let Some(program) = value.split_whitespace().next() {
+                    let program = Path::new(program.trim_matches('"'));
+                    if let Some(name) = program.file_name().and_then(|name| name.to_str()) {
+                        consider_app_score(&mut best, name, query, 1);
+                    }
+                }
+            }
+            _ if key.starts_with("Name[") => consider_app_score(&mut best, value, query, 0),
+            _ if key.starts_with("GenericName[") => consider_app_score(&mut best, value, query, 3),
+            _ => {}
+        }
+    }
+    if hidden || no_display || (!kind.is_empty() && kind != "Application") {
+        return None;
+    }
+    best
+}
+
+#[cfg(target_os = "linux")]
+fn scan_desktop_dir(
+    root: &Path,
+    dir: &Path,
+    query: &str,
+    depth: u8,
+    best: &mut Option<(u8, String)>,
+) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            scan_desktop_dir(root, &path, query, depth + 1, best);
+            continue;
+        }
+        if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("desktop") {
+            continue;
+        }
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        let id = relative
+            .with_extension("")
+            .to_string_lossy()
+            .replace('/', "-");
+        if id.is_empty() || id.starts_with('-') || id.contains(char::is_control) {
+            continue;
+        }
+        let Some(score) = desktop_entry_score(&path, &id, query) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(current, _)| score < *current) {
+            *best = Some((score, id));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn find_app_in_roots(roots: &[PathBuf], target: &str) -> Option<String> {
+    let query = target
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .to_lowercase();
+    if query.is_empty() {
+        return None;
+    }
+    let mut best = None;
+    for root in roots {
+        scan_desktop_dir(root, root, &query, 0, &mut best);
+    }
+    best.map(|(_, id)| id)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_app_id(target: &str) -> Option<String> {
+    find_app_in_roots(&linux_app_roots(), target)
+}
+
 pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlError> {
     #[cfg(target_os = "windows")]
     if intent == "launch_app" {
@@ -217,21 +417,41 @@ fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
             "Windows launch_app routes directly through desktop::win32::launch_app".into(),
         ));
     }
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    let command;
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     let mut command;
     #[cfg(target_os = "linux")]
     {
         command = match intent {
-            "open_url" | "open_spotify" => Command::new("xdg-open"),
-            "launch_app" => Command::new("gtk-launch"),
+            "open_url" | "open_spotify" => {
+                let mut open = Command::new("xdg-open");
+                open.arg(target);
+                open
+            }
+            "launch_app" => {
+                if let Some(id) = linux_app_id(target) {
+                    let mut launch = Command::new("gtk-launch");
+                    launch.arg(id);
+                    launch
+                } else if browser_product(target) {
+                    let mut open = Command::new("xdg-open");
+                    open.arg("https://www.google.com");
+                    open
+                } else {
+                    let mut launch = Command::new("gtk-launch");
+                    launch.arg(target);
+                    launch
+                }
+            }
             "focus_window" => {
                 let mut focus = Command::new("wmctrl");
                 focus.arg("-a");
+                focus.arg(target);
                 focus
             }
             _ => return Err(ControlError::InvalidRequest("Unknown intent".into())),
         };
-        command.arg(target);
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if intent == "open_folder" {
@@ -505,6 +725,63 @@ mod tests {
         let explorer = launcher("launch_app", "Explorador de archivos").unwrap();
         assert_eq!(explorer.as_std().get_program(), "explorer.exe");
         assert_eq!(explorer.as_std().get_args().count(), 0);
+    }
+
+    #[test]
+    fn browser_products_fall_back_to_default_browser() {
+        for name in [
+            "Firefox",
+            "Mozilla Firefox",
+            "Google Chrome",
+            "chromium",
+            "Brave",
+            "navegador Firefox",
+        ] {
+            assert!(browser_product(name), "{name}");
+        }
+        assert!(!browser_product("Spotify"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_launch_app_resolves_desktop_entries_by_name_and_keyword() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = dir.path().join("applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::write(
+            apps.join("brave-origin-nightly.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Brave Origin (nightly)\nGenericName=Web Browser\nKeywords=brave;browser;\nExec=/usr/bin/brave-origin-nightly %U\n",
+        )
+        .unwrap();
+        std::fs::write(
+            apps.join("org.example.Editor.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Example Editor\nExec=/usr/bin/example-editor\n",
+        )
+        .unwrap();
+        std::fs::write(
+            apps.join("hidden.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Hidden App\nHidden=true\nExec=/usr/bin/hidden\n",
+        )
+        .unwrap();
+        let roots = [apps];
+        assert_eq!(
+            find_app_in_roots(&roots, "Brave").as_deref(),
+            Some("brave-origin-nightly")
+        );
+        assert_eq!(
+            find_app_in_roots(&roots, "brave origin (nightly)").as_deref(),
+            Some("brave-origin-nightly")
+        );
+        assert_eq!(
+            find_app_in_roots(&roots, "org.example.Editor").as_deref(),
+            Some("org.example.Editor")
+        );
+        assert_eq!(
+            find_app_in_roots(&roots, "Example Editor").as_deref(),
+            Some("org.example.Editor")
+        );
+        assert_eq!(find_app_in_roots(&roots, "Hidden App"), None);
+        assert_eq!(find_app_in_roots(&roots, "Firefox"), None);
     }
 
     #[test]
