@@ -26,6 +26,8 @@ pub(in crate::models) type Responses = Client<ResponsesCodec>;
 #[derive(Clone)]
 pub(in crate::models) struct ResponsesCodec {
     reasoning_effort: Option<String>,
+    /// Codex backend rejects requests unless `store` is explicitly false.
+    store_false: bool,
 }
 
 struct PendingCall {
@@ -274,6 +276,7 @@ impl Responses {
             .with_headers(&profile.headers)?;
         let codec = ResponsesCodec {
             reasoning_effort: profile.reasoning_effort.clone(),
+            store_false: false,
         };
         Self::create(codec, transport, profile, motor, vision)
     }
@@ -305,6 +308,7 @@ impl Responses {
         }));
         let codec = ResponsesCodec {
             reasoning_effort: profile.reasoning_effort.clone(),
+            store_false: true,
         };
         Self::create(codec, transport, profile, motor, vision)
     }
@@ -369,6 +373,9 @@ impl Codec for ResponsesCodec {
                 0,
                 json!({"type":"message","role":"user","content":epoch.prefix}),
             );
+        }
+        if self.store_false {
+            body["store"] = json!(false);
         }
         openai_compat::cache(&mut body, &cfg.cache);
         if let Some(effort) = &self.reasoning_effort {
