@@ -893,10 +893,12 @@ impl Windows {
                 }
                 Event::FocusOut(e)
                     if e.event == self.pill.window
-                        && e.mode == NotifyMode::NORMAL
                         && self.target.is_some()
                         && self.conn.get_input_focus()?.reply()?.focus != self.pill.window =>
                 {
+                    // XWayland drops focus in any mode (KWin resync, revert,
+                    // grab). Ignoring non-NORMAL modes leaves a stale focus
+                    // target, so every later edit is dead until restart.
                     self.target = None;
                     inputs.push(UiInput::FocusLost);
                 }

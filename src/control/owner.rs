@@ -673,7 +673,14 @@ impl Owner {
                 let _ = self.interrupt(Terminated).await;
             }
             OverlayEvent::BeginEdit => {
-                let _ = self.begin_edit().await;
+                if self.monitor == MonitorState::Failed {
+                    *inputs = self.desktop.events();
+                    self.monitor = MonitorState::AwaitingPhysicalInput;
+                    return;
+                }
+                if let Err(error) = self.begin_edit().await {
+                    self.report_error(error);
+                }
             }
             OverlayEvent::CancelEdit => {
                 if self.status.state == Editing {
@@ -719,6 +726,11 @@ impl Owner {
                         Ok(()) => self.command(CommandOrigin::LocalText, text, None).await,
                         Err(error) => self.report_error(error),
                     }
+                } else {
+                    self.report_error(format!(
+                        "command submit ignored while {:?} (editor desynced)",
+                        self.status.state
+                    ));
                 }
             }
         }
