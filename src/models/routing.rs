@@ -686,6 +686,29 @@ fn assemble_bundle(
             brain::responses::Responses::new(&brain_profile, key, motor_mode, vision)?
                 .routed(billing, blocks),
         ),
+        Some(WireProtocol::Codex) => {
+            let blob = key.ok_or_else(|| {
+                ModelError::Config("openai-codex requires a stored credential".into())
+            })?;
+            let creds = crate::models::codex_auth::CodexCredentials::from_json(blob)?;
+            // Rotation persistence is deferred: the manager keeps the rotated
+            // refresh token in memory for the session. Cross-restart persistence
+            // needs the store at this layer; tracked as a follow-up.
+            let manager = crate::models::codex_auth::CodexTokenManager::new(creds, |_| {});
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let m = manager.clone();
+                handle.spawn(async move {
+                    loop {
+                        let _ = m.access_token().await;
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    }
+                });
+            }
+            Arc::new(
+                brain::responses::Responses::codex(&brain_profile, manager, motor_mode, vision)?
+                    .routed(billing, blocks),
+            )
+        }
         _ if brain_profile.adapter == "disabled" => brain::build(&brain_profile, None)?,
         _ => Arc::new(
             brain::chat::Chat::new_with_motor(&brain_profile, key, motor_mode, vision)?

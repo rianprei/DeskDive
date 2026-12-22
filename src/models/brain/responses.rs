@@ -277,6 +277,37 @@ impl Responses {
         };
         Self::create(codec, transport, profile, motor, vision)
     }
+
+    /// Build over the Codex endpoint with dynamic OAuth auth. The access token
+    /// expires and refreshes, so the Authorization header is read per request
+    /// from the token cache; workspace headers are stable per account.
+    pub(in crate::models) fn codex(
+        profile: &ProfileConfig,
+        manager: crate::models::codex_auth::CodexTokenManager,
+        motor: super::MotorMode,
+        vision: media::Vision,
+    ) -> Result<Self, ModelError> {
+        if profile.model_id().is_none() {
+            return Err(ModelError::Config(format!(
+                "{} requires a model",
+                profile.adapter
+            )));
+        }
+        let transport = Transport::new(
+            crate::models::codex_auth::CODEX_BASE_URL,
+            None,
+            "authorization",
+        )?
+        .with_headers(&manager.headers())?
+        .with_dynamic_auth(std::sync::Arc::new({
+            let m = manager.clone();
+            move || m.bearer()
+        }));
+        let codec = ResponsesCodec {
+            reasoning_effort: profile.reasoning_effort.clone(),
+        };
+        Self::create(codec, transport, profile, motor, vision)
+    }
 }
 
 impl Codec for ResponsesCodec {

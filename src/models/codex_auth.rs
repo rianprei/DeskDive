@@ -151,6 +151,44 @@ pub struct CodexCredentials {
     pub expires_at: u64,
 }
 
+impl CodexCredentials {
+    /// Parse the stored credential blob. The secret store holds one string per
+    /// credential; for Codex that string is this JSON object.
+    pub fn from_json(raw: &str) -> Result<Self, ModelError> {
+        let v: Value = serde_json::from_str(raw)
+            .map_err(|_| ModelError::Config("Codex credential is not valid JSON".into()))?;
+        let field = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let refresh_token = field("refresh_token");
+        if refresh_token.is_empty() {
+            return Err(ModelError::Config(
+                "Codex credential is missing refresh_token".into(),
+            ));
+        }
+        let client_id = field("client_id");
+        Ok(Self {
+            client_id: if client_id.is_empty() {
+                CODEX_OAUTH_CLIENT_ID.to_string()
+            } else {
+                client_id
+            },
+            access_token: field("access_token"),
+            refresh_token,
+            expires_at: v.get("expires_at").and_then(Value::as_u64).unwrap_or(0),
+        })
+    }
+
+    /// Serialize for storage, carrying a rotated refresh token forward.
+    pub fn to_json(&self) -> String {
+        serde_json::json!({
+            "client_id": self.client_id,
+            "refresh_token": self.refresh_token,
+            "access_token": self.access_token,
+            "expires_at": self.expires_at,
+        })
+        .to_string()
+    }
+}
+
 #[derive(Debug)]
 struct Session {
     access_token: String,
