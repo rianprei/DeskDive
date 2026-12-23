@@ -26,8 +26,9 @@ use x11rb::{
         xproto::{
             AtomEnum, ChangeWindowAttributesAux, ClipOrdering, ColormapAlloc, ConfigureWindowAux,
             ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, Gcontext,
-            GetInputFocusReply, InputFocus, KeyButMask, NotifyMode, PixmapWrapper, PropMode,
-            Rectangle, StackMode, Visualid, Window, WindowClass,
+            GrabMode, GrabStatus, KeyButMask, NotifyMode, PixmapWrapper, PropMode, Rectangle,
+            StackMode, Visualid,
+            Window, WindowClass,
         },
     },
     rust_connection::RustConnection,
@@ -75,7 +76,14 @@ pub(super) struct Windows {
     visible: bool,
     check_cm_at: Option<Instant>,
     can_reconstruct: bool,
-    target: Option<GetInputFocusReply>,
+    kbd_win: Option<Window>,
+    grab_held: bool,
+    last_key_at: Option<Instant>,
+    prev_active: Option<Window>,
+    net_active: u32,
+    kbd_checked_at: Option<Instant>,
+    focus_retries: u32,
+    focus_set_at: Option<Instant>,
     registration: Option<HudRegistration>,
     sources: XInputSources,
     wake_rx: UnixStream,
@@ -413,6 +421,7 @@ impl Windows {
         let state = atom(b"_NET_WM_STATE")?;
         let above = atom(b"_NET_WM_STATE_ABOVE")?;
         let protocols = atom(b"WM_PROTOCOLS")?;
+        let net_active = atom(b"_NET_ACTIVE_WINDOW")?;
         let make = |tag: &[u8], events: EventMask| -> XResult<Window> {
             let id = conn.generate_id()?;
             let attrs = CreateWindowAux::new()
@@ -572,7 +581,15 @@ impl Windows {
             visible: false,
             check_cm_at: (!watches_cm).then(Instant::now),
             can_reconstruct,
-            target: None,
+
+            kbd_win: None,
+            grab_held: false,
+            last_key_at: None,
+            prev_active: None,
+            net_active,
+            kbd_checked_at: None,
+            focus_retries: 0,
+            focus_set_at: None,
             registration: None,
             sources,
         })
@@ -674,24 +691,221 @@ impl Windows {
 
     fn editing(&mut self, active: bool) -> XResult<()> {
         let c = &self.conn;
-        if active && self.target.is_none() {
-            let target = c.get_input_focus()?.reply()?;
-            c.set_input_focus(
-                InputFocus::POINTER_ROOT,
-                self.pill.window,
-                x11rb::CURRENT_TIME,
-            )?
-            .check()?;
-            self.target = Some(target);
-        } else if !active
-            && let Some(target) = self.target.take()
-            && c.get_input_focus()?.reply()?.focus == self.pill.window
-        {
-            // Do not steal focus back if the user switched applications.
-            c.set_input_focus(target.revert_to, target.focus, x11rb::CURRENT_TIME)?
-                .check()?;
+        if active {
+            if self.kbd_win.is_none() {
+                self.prev_active = self.active_window();
+                let kbd = self.create_kbd_window()?;
+                tracing::info!(
+                    "[hud-focus] kbd window {} created, prev_active={:?}",
+                    kbd,
+                    self.prev_active
+                );
+                self.kbd_win = Some(kbd);
+            }
+            self.focus_retries = 0;
+            self.focus_set_at = Some(Instant::now());
+            if let Some(kbd) = self.kbd_win {
+                // A keyboard grab routes every key to the kbd window no
+                // matter where KWin puts focus, and the server releases it if
+                // this client dies, so it can never lock the user out.
+                if !self.grab_held
+                    && let Ok(cookie) = c.grab_keyboard(
+                        false,
+                        kbd,
+                        x11rb::CURRENT_TIME,
+                        GrabMode::ASYNC,
+                        GrabMode::ASYNC,
+                    )
+                    && let Ok(reply) = cookie.reply()
+                {
+                    if matches!(reply.status, GrabStatus::SUCCESS) {
+                        self.grab_held = true;
+                        tracing::info!("[hud-focus] keyboard grab held on {}", kbd);
+                    } else {
+                        tracing::info!("[hud-focus] keyboard grab refused: {:?}", reply.status);
+                    }
+                }
+                self.send_active_message(kbd)?;
+            }
+            tracing::info!("[hud-focus] kbd activation issued");
+        } else if let Some(kbd) = self.kbd_win.take() {
+            if self.grab_held {
+                self.grab_held = false;
+                let _ = c.ungrab_keyboard(x11rb::CURRENT_TIME);
+                tracing::info!("[hud-focus] keyboard ungrab");
+            }
+            // Hand focus back only when the edit still held it; if the user
+            // already moved to another window, restoring would steal it back.
+            let focus = c.get_input_focus()?.reply()?.focus;
+            c.destroy_window(kbd)?.check()?;
+            self.kbd_checked_at = None;
+            if focus == kbd {
+                if let Some(prev) = self.prev_active.take() {
+                    if self.send_active_message(prev).is_ok() {
+                        tracing::info!("[hud-focus] kbd {} destroyed, focus -> {}", kbd, prev);
+                    }
+                }
+            } else {
+                self.prev_active = None;
+                tracing::info!(
+                    "[hud-focus] kbd {} destroyed, user moved focus; no restore",
+                    kbd
+                );
+            }
+            self.focus_retries = 0;
         }
         Ok(())
+    }
+
+    /// Grabs the keyboard once the kbd window is viewable. A grab routes
+    /// every key to us regardless of KWin focus changes, and the server
+    /// releases it if this client dies, so it cannot lock the user out.
+    fn try_grab(&mut self) {
+        let Some(kbd) = self.kbd_win else { return };
+        if self.grab_held {
+            return;
+        }
+        if let Ok(cookie) = self.conn.grab_keyboard(
+            false,
+            kbd,
+            x11rb::CURRENT_TIME,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+        ) && let Ok(reply) = cookie.reply()
+        {
+            if matches!(reply.status, GrabStatus::SUCCESS) {
+                self.grab_held = true;
+                tracing::info!("[hud-focus] keyboard grab held on {}", kbd);
+            } else {
+                tracing::info!("[hud-focus] keyboard grab refused: {:?}", reply.status);
+            }
+        }
+    }
+
+
+    /// Reads the WM's currently active window from root `_NET_ACTIVE_WINDOW`.
+    fn active_window(&self) -> Option<Window> {
+        let reply = self
+            .conn
+            .get_property(false, self.root, self.net_active, AtomEnum::WINDOW, 0, 1)
+            .ok()?
+            .reply()
+            .ok()?;
+        if reply.value.len() >= 4 {
+            let w = u32::from_le_bytes([
+                reply.value[0],
+                reply.value[1],
+                reply.value[2],
+                reply.value[3],
+            ]);
+            if w != 0 {
+                return Some(w);
+            }
+        }
+        None
+    }
+
+    /// Asks the WM to activate `window` via a `_NET_ACTIVE_WINDOW` client
+    /// message. KWin routes physical keyboard input to the active XWayland
+    /// surface; an override-redirect pill can never become that surface, so
+    /// editing borrows a tiny managed window to get keyboard routing.
+    fn send_active_message(&self, window: Window) -> XResult<()> {
+        let data: [u8; 20] = [
+            2, 0, 0, 0, // source: window
+            0, 0, 0, 0, // timestamp: CurrentTime
+            0, 0, 0, 0,
+            0, 0, 0, 0,
+            0, 0, 0, 0,
+        ];
+        let msg = x11rb::protocol::xproto::ClientMessageEvent {
+            response_type: x11rb::protocol::xproto::CLIENT_MESSAGE_EVENT,
+            format: 32,
+            sequence: 0,
+            window,
+            type_: self.net_active,
+            data: data.into(),
+        };
+        self.conn
+            .send_event(
+                false,
+                self.root,
+                EventMask::SUBSTRUCTURE_NOTIFY | EventMask::SUBSTRUCTURE_REDIRECT,
+                msg,
+            )?
+            .check()?;
+        Ok(())
+    }
+
+    /// Creates the 1x1 managed keyboard window used while editing: not
+    /// override-redirect (so KWin manages and focuses it), skip taskbar and
+    /// pager, borderless, above everything. It renders nothing and receives
+    /// only key and focus events; it is destroyed when the edit ends.
+    fn create_kbd_window(&self) -> XResult<Window> {
+        let c = &self.conn;
+        let geo = c.get_geometry(self.pill.window)?.reply()?;
+        let id = c.generate_id()?;
+        let attrs = CreateWindowAux::new()
+            .event_mask(EventMask::KEY_PRESS | EventMask::FOCUS_CHANGE)
+            .background_pixel(0)
+            .border_pixel(0);
+        // Inherit the root's depth and visual: this window renders nothing, and
+        // the pill's ARGB depth would demand its 32-bit colormap (BadMatch).
+        c.create_window(
+            0,
+            id,
+            self.root,
+            geo.x,
+            geo.y,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &attrs,
+        )?
+        .check()?;
+        let intern = |name: &[u8]| -> XResult<u32> {
+            Ok(c.intern_atom(false, name)?.reply()?.atom)
+        };
+        // WM_HINTS: InputHint set and input=1, so the WM focuses it.
+        c.change_property32(
+            PropMode::REPLACE,
+            id,
+            AtomEnum::WM_HINTS,
+            AtomEnum::WM_HINTS,
+            &[1, 1, 0, 0, 0, 0, 0, 0, 0],
+        )?
+        .check()?;
+        // Motif decorations off.
+        let motif = intern(b"_MOTIF_WM_HINTS")?;
+        c.change_property32(PropMode::REPLACE, id, motif, motif, &[2, 0, 0, 0, 0])?
+            .check()?;
+        // Utility window, hidden from taskbar/pager, kept above.
+        let wtype = intern(b"_NET_WM_WINDOW_TYPE")?;
+        let utility = intern(b"_NET_WM_WINDOW_TYPE_UTILITY")?;
+        c.change_property32(PropMode::REPLACE, id, wtype, AtomEnum::ATOM, &[utility])?
+            .check()?;
+        let state = intern(b"_NET_WM_STATE")?;
+        let skip_t = intern(b"_NET_WM_STATE_SKIP_TASKBAR")?;
+        let skip_p = intern(b"_NET_WM_STATE_SKIP_PAGER")?;
+        c.change_property32(
+            PropMode::REPLACE,
+            id,
+            state,
+            AtomEnum::ATOM,
+            &[skip_t, skip_p, self.above],
+        )?
+        .check()?;
+        // Protocols: WM_TAKE_FOCUS may arrive and is ignored; KWin syncs the
+        // X focus to the activated surface on its own.
+        let protos = intern(b"WM_PROTOCOLS")?;
+        let delete = intern(b"WM_DELETE_WINDOW")?;
+        let take = intern(b"WM_TAKE_FOCUS")?;
+        c.change_property32(PropMode::REPLACE, id, protos, AtomEnum::ATOM, &[delete, take])?
+            .check()?;
+        c.map_window(id)?.check()?;
+        c.flush()?;
+        Ok(id)
     }
 
     // PropertyNotify uses the same server clock as ButtonPress. The checked
@@ -724,7 +938,40 @@ impl Windows {
 
     fn inputs(&mut self) -> XResult<Vec<UiInput>> {
         let mut inputs = Vec::new();
+        // If the WM never gave the kbd window focus (activation race or a
+        // refused request), re-activate a few times instead of dying silently.
+        if let Some(kbd) = self.kbd_win {
+            let within_race = self
+                .focus_set_at
+                .is_some_and(|s| s.elapsed() < Duration::from_secs(3));
+            let throttled = self
+                .kbd_checked_at
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(200));
+            if within_race && throttled {
+                self.kbd_checked_at = Some(Instant::now());
+                let focus = self.conn.get_input_focus()?.reply()?.focus;
+                if focus != kbd {
+                    if self.focus_retries < 5 {
+                        self.focus_retries += 1;
+                        tracing::info!(
+                            "[hud-focus] kbd {} not focused (focus={}), re-activate ({}/5)",
+                            kbd,
+                            focus,
+                            self.focus_retries
+                        );
+                        self.send_active_message(kbd)?;
+                        self.focus_set_at = Some(Instant::now());
+                    } else {
+                        tracing::info!(
+                            "[hud-focus] kbd never got focus after 5 tries; Esc exits the edit"
+                        );
+                        self.focus_set_at = None;
+                    }
+                }
+            }
+        }
         let mut restack = false;
+        let mut retry_grab = false;
         let mut check_cm = self.check_cm_at.is_some_and(|at| Instant::now() >= at);
         let mut frame = Frame::new(&self.conn, self.gc);
         loop {
@@ -872,13 +1119,25 @@ impl Windows {
                         predates: pre_marker,
                     });
                 }
-                Event::KeyPress(e) if e.event == self.pill.window && self.target.is_some() => {
+                Event::KeyPress(e) if Some(e.event) == self.kbd_win => {
                     if e.state
                         .intersects(KeyButMask::CONTROL | KeyButMask::MOD1 | KeyButMask::MOD4)
                     {
                         continue;
                     }
-                    let sym = keyboard::editor_symbol(&self.conn, e.detail, e.state)?;
+                    // A symbol-lookup failure must not kill the HUD worker.
+                    let sym = match keyboard::editor_symbol(&self.conn, e.detail, e.state) {
+                        Ok(sym) => sym,
+                        Err(err) => {
+                            tracing::info!("[hud-focus] editor_symbol failed: {err}");
+                            continue;
+                        }
+                    };
+                    // Keys keep flowing means the edit is usable: a later
+                    // focus steal must not kill it while the user types.
+                    self.focus_retries = 0;
+                    self.last_key_at = Some(Instant::now());
+                    tracing::info!("[hud-focus] KeyPress kbd keycode={} sym={:x}", e.detail, sym);
                     match sym {
                         keyboard::RETURN | 0xff8d => inputs.push(UiInput::Enter),
                         keyboard::BACKSPACE => inputs.push(UiInput::Backspace),
@@ -891,16 +1150,59 @@ impl Windows {
                         _ => {}
                     }
                 }
+                Event::KeyPress(e) if e.event == self.pill.window => {
+                    tracing::info!(
+                        "[hud-focus] KeyPress at pill (unexpected) keycode={}",
+                        e.detail
+                    );
+                }
+                Event::FocusIn(e) if Some(e.event) == self.kbd_win => {
+                    tracing::info!("[hud-focus] FocusIn kbd (held)");
+                    retry_grab = true;
+                }
                 Event::FocusOut(e)
-                    if e.event == self.pill.window
-                        && self.target.is_some()
-                        && self.conn.get_input_focus()?.reply()?.focus != self.pill.window =>
+                    if Some(e.event) == self.kbd_win
+                        && self.conn.get_input_focus()?.reply()?.focus != e.event =>
                 {
-                    // XWayland drops focus in any mode (KWin resync, revert,
-                    // grab). Ignoring non-NORMAL modes leaves a stale focus
-                    // target, so every later edit is dead until restart.
-                    self.target = None;
-                    inputs.push(UiInput::FocusLost);
+                    // KWin can drop focus from the kbd window. With the
+                    // keyboard grabbed, key delivery is unaffected: only log.
+                    // While the user is actively typing, re-activate instead
+                    // of cancelling; only an idle edit gives up (bounded).
+                    if self.grab_held {
+                        tracing::info!("[hud-focus] FocusOut kbd while grabbed; keys still routed");
+                    } else if self
+                        .last_key_at
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+                    {
+                        tracing::info!("[hud-focus] FocusOut kbd during typing -> re-activate");
+                        self.send_active_message(e.event)?;
+                        self.focus_set_at = Some(Instant::now());
+                        retry_grab = true;
+                    } else {
+                        let since = self
+                            .focus_set_at
+                            .map(|t| t.elapsed())
+                            .unwrap_or(Duration::from_secs(99));
+                        let race = since < Duration::from_millis(600);
+                        if race && self.focus_retries < 5 {
+                            self.focus_retries += 1;
+                            tracing::info!(
+                                "[hud-focus] FocusOut kbd {}ms since set -> re-activate ({}/5)",
+                                since.as_millis(),
+                                self.focus_retries
+                            );
+                            self.send_active_message(e.event)?;
+                            self.focus_set_at = Some(Instant::now());
+                            retry_grab = true;
+                        } else {
+                            tracing::info!(
+                                "[hud-focus] FocusOut kbd {}ms since set retries={} -> cancel edit",
+                                since.as_millis(),
+                                self.focus_retries
+                            );
+                            inputs.push(UiInput::FocusLost);
+                        }
+                    }
                 }
                 Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => {
                     self.monitors.get_mut().clear();
@@ -922,6 +1224,9 @@ impl Windows {
             }
         }
         frame.finish()?;
+        if retry_grab {
+            self.try_grab();
+        }
         if check_cm {
             if let Some(next) = &mut self.check_cm_at {
                 *next = Instant::now() + Duration::from_secs(1);

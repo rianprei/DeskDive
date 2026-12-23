@@ -938,6 +938,11 @@ impl<S: Surfaces> Hud<S> {
 
     fn set_focus(&mut self, editing: bool) -> ResultOf<()> {
         if self.focused_editing != editing {
+            tracing::info!(
+                "[hud-focus] set_focus editing={} was_focused={}",
+                editing,
+                self.focused_editing
+            );
             if editing {
                 self.windows.sync_edit_draft(&self.command)?;
             }
@@ -991,6 +996,14 @@ impl<S: Surfaces> Hud<S> {
     /// move the input barrier or grant keyboard focus.
     fn acknowledge_layout(&mut self) -> ResultOf<()> {
         if self.hidden != 0 || !self.mapped || self.pending_remap || self.deferred {
+            tracing::info!(
+                "[hud-focus] ack SKIP hidden={} mapped={} pending_remap={} deferred={} desired_editing={}",
+                self.hidden,
+                self.mapped,
+                self.pending_remap,
+                self.deferred,
+                self.desired_editing
+            );
             return Ok(());
         }
         let next = self
@@ -1714,10 +1727,13 @@ impl<S: Surfaces> Hud<S> {
                     self.chrome.close();
                     repaint = true;
                 }
-                _ if self.desired_editing && !self.focused_editing => {}
+                _ if self.desired_editing && !self.focused_editing => {
+                    tracing::info!("[hud-focus] input SWALLOWED editing-not-focused");
+                }
                 UiInput::Text(s) if self.desired_editing => {
                     self.command.extend(s.chars().filter(|c| !c.is_control()));
                     self.marked.clear();
+                    tracing::info!("[hud-focus] Text {:?} -> command {:?}", s, self.command);
                     repaint = true;
                 }
                 UiInput::Draft(s) if self.desired_editing => {
