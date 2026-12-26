@@ -130,3 +130,17 @@ hud_scale = 1.0
 # kind = "os_then_vlx"
 # endpoint = "http://127.0.0.1:8000/v1/systemone"
 # model = "omlab/VLX-Decide-1.0-2B"
+
+# Muse (muse.ai) via the local muse-cli-bridge HTTP surface:
+#   systemctl --user enable --now muse-bridge-http.service  # 127.0.0.1:8765
+# The bridge renders system/history/tools into the Muse chat and parses
+# ```tool_calls replies back into OpenAI tool_calls. Screenshot images are
+# not attached; Muse captures the screen with its own device tools.
+# [providers.muse-bridge]
+# kind = "openai-compat"
+# endpoint = "http://127.0.0.1:8765/v1"
+# model = "muse"
+# api_key_env = "MUSE_BRIDGE_KEY"  # in ~/.config/deskdive/env (0600)
+# Select it with: deskdive provider route brain muse-bridge
+# Roll back to the Codex brain with:
+#   deskdive provider route brain openai-codex
