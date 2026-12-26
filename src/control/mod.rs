@@ -447,6 +447,9 @@ pub struct ControlConfig {
     pub hud_auto: bool,
     /// UI locale; also picks the local TTS voice for brain replies.
     pub locale: crate::i18n::Locale,
+    /// `[review]` policy, shared immutably. `None` when the section
+    /// is absent: admission then decides exactly as before.
+    pub review_policy: Option<Arc<crate::review_policy::ReviewPolicy>>,
 }
 
 const DOUBLE_ESCAPE_WINDOW: Duration = Duration::from_millis(350);
@@ -468,6 +471,7 @@ impl From<&crate::config::AppConfig> for ControlConfig {
                 .as_deref()
                 .and_then(crate::i18n::Locale::from_tag)
                 .unwrap_or_default(),
+            review_policy: app.review_policy().map(Arc::new),
             ..Self::from(&app.control)
         }
     }
@@ -499,6 +503,7 @@ impl From<&crate::config::ControlSettings> for ControlConfig {
             hud_handoff: false,
             hud_auto: false,
             locale: crate::i18n::Locale::En,
+            review_policy: None,
         }
     }
 }

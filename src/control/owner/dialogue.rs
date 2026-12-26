@@ -925,7 +925,17 @@ impl Owner {
                 work.wait(work.overlay.present_hud(scene, context)).await?;
                 cues.send(HudCueKind::Phase(HudPhase::Thinking));
                 if work.desktop.capabilities().capture {
-                    work.capture(request).await?;
+                    // `[review]` excluded_apps: proceed text-only
+                    // instead of failing the turn or leaking the frame.
+                    match work.capture(request).await {
+                        Ok(_) => {}
+                        Err(error) if super::super::work::is_excluded_capture_error(&error) => {
+                            // Drop the stale frame too: text-only means
+                            // no screenshot context at all this turn.
+                            work.last = None;
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 Ok(input)
             }
