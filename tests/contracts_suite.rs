@@ -154,7 +154,7 @@ fn v1_settings_default_safely_and_round_trip_named_routes() {
             base.control.min_silence_ms,
             base.control.min_speech_ms
         ),
-        (250, 600, 100)
+        (150, 600, 100)
     );
     assert!(!base.control.wake_enabled && base.control.wake_words.is_empty());
     assert_eq!(base.control.max_session_micro_usd, None);

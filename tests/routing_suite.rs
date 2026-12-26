@@ -135,7 +135,14 @@ async fn serve(listener: &TcpListener, role: &str, key: &str, reply: &str) -> Va
     let body: Value = serde_json::from_slice(&body).unwrap();
     if matches!(role, "chat/completions" | "messages" | "api/chat") {
         assert_eq!(body["model"], "fixture");
-        assert!(body["messages"][0]["content"].to_string().contains("ping"));
+        // Frente 8 fence may precede the user turn (chat adapters).
+        assert!(
+            body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["content"].to_string().contains("ping"))
+        );
     } else if role == "responses" {
         assert_eq!(body["model"], "fixture");
         assert_eq!(body["input"][0]["content"][0]["text"], "ping");
@@ -1602,7 +1609,8 @@ async fn target_guidance_follows_the_selected_motor() {
         .await;
         client.await.unwrap().unwrap();
         let body: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["messages"][0]["role"], "user");
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["messages"][1]["role"], "user");
         let click = body["tools"]
             .as_array()
             .unwrap()
@@ -1675,7 +1683,12 @@ async fn app_config_vision_tool_guards_and_no_midstream_text_replay() {
     .await
     .expect("req1");
     let body: Value = serde_json::from_slice(&body).unwrap();
-    let parts = body["messages"][0]["content"].as_array().unwrap();
+    let parts = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|m| m["content"].as_array())
+        .unwrap();
     assert_eq!(parts[1]["image_url"]["detail"], "low");
     let args1 = serde_json::json!({"target": {"query": "{\"bounds\":[0,0,10,10]}"}}).to_string();
     let sse1 = format!(

@@ -26,8 +26,8 @@ use x11rb::{
         xproto::{
             AtomEnum, ChangeWindowAttributesAux, ClipOrdering, ColormapAlloc, ConfigureWindowAux,
             ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, Gcontext, GrabMode,
-            GrabStatus, KeyButMask, NotifyMode, PixmapWrapper, PropMode, Rectangle, StackMode,
-            Visualid, Window, WindowClass,
+            GrabStatus, InputFocus, KeyButMask, NotifyMode, PixmapWrapper, PropMode, Rectangle,
+            StackMode, Visualid, Window, WindowClass,
         },
     },
     rust_connection::RustConnection,
@@ -692,7 +692,16 @@ impl Windows {
         let c = &self.conn;
         if active {
             if self.kbd_win.is_none() {
-                self.prev_active = self.active_window();
+                // No WM (bare Xvfb) publishes _NET_ACTIVE_WINDOW; fall
+                // back to the current input focus so restore still works.
+                self.prev_active = self.active_window().or_else(|| {
+                    c.get_input_focus()
+                        .ok()?
+                        .reply()
+                        .ok()
+                        .map(|r| r.focus)
+                        .filter(|&w| w != 0 && w != self.root)
+                });
                 let kbd = self.create_kbd_window()?;
                 tracing::info!(
                     "[hud-focus] kbd window {} created, prev_active={:?}",
@@ -725,6 +734,11 @@ impl Windows {
                     }
                 }
                 self.send_active_message(kbd)?;
+                // No WM (bare Xvfb) honors the activation message; set
+                // focus directly too. The grab already routes keys here,
+                // and prev_active is restored when editing ends.
+                let _ = c.set_input_focus(InputFocus::PARENT, kbd, x11rb::CURRENT_TIME);
+                let _ = c.flush();
             }
             tracing::info!("[hud-focus] kbd activation issued");
         } else if let Some(kbd) = self.kbd_win.take() {
@@ -742,6 +756,8 @@ impl Windows {
                 if let Some(prev) = self.prev_active.take()
                     && self.send_active_message(prev).is_ok()
                 {
+                    let _ = c.set_input_focus(InputFocus::PARENT, prev, x11rb::CURRENT_TIME);
+                    let _ = c.flush();
                     tracing::info!("[hud-focus] kbd {} destroyed, focus -> {}", kbd, prev);
                 }
             } else {
@@ -904,6 +920,9 @@ impl Windows {
             &[delete, take],
         )?
         .check()?;
+        let tag = intern(b"_DESKDIVE_KBD")?;
+        c.change_property32(PropMode::REPLACE, id, tag, AtomEnum::CARDINAL, &[1])?
+            .check()?;
         c.map_window(id)?.check()?;
         c.flush()?;
         Ok(id)

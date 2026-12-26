@@ -1382,7 +1382,32 @@ mod x11_tests {
         }
         s.pill = PillState::Editing;
         overlay.present(s.clone()).await.unwrap();
-        assert_eq!(focus(), pill);
+        // Editing focus lives on the managed kbd window, not the pill.
+        let kbd = {
+            let tag = conn
+                .intern_atom(true, b"_DESKDIVE_KBD")
+                .unwrap()
+                .reply()
+                .unwrap()
+                .atom;
+            conn.query_tree(root)
+                .unwrap()
+                .reply()
+                .unwrap()
+                .children
+                .into_iter()
+                .find(|&id| {
+                    conn.get_property(false, id, tag, AtomEnum::ANY, 0, 1)
+                        .unwrap()
+                        .reply()
+                        .unwrap()
+                        .value32()
+                        .is_some_and(|mut v| v.next() == Some(1))
+                })
+                .expect("kbd window tagged")
+        };
+        assert_ne!(kbd, pill);
+        assert_eq!(focus(), kbd);
         let map = || {
             conn.get_keyboard_mapping(8, 248)
                 .unwrap()

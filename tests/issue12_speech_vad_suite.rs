@@ -415,14 +415,14 @@ async fn short_100ms_warm_up_at_502_rms_segments_speech_at_400ms_pause() {
 }
 
 #[tokio::test]
-async fn speculative_pause_retracts_on_resume_and_only_commits_after_600ms() {
+async fn speculative_pause_retracts_on_resume_and_commits_at_fast_silence() {
     let (stt, listener) = local_base().await;
     let (mic, pcm) = unbounded();
     let mut events =
         speech::open_controlled(stt.as_ref(), context(), pcm.boxed(), &Default::default());
     let before = vec![110; 1_600];
     let first = vec![2100; 3200];
-    mic.unbounded_send([before.clone(), first.clone(), vec![0; 3999]].concat())
+    mic.unbounded_send([before.clone(), first.clone(), vec![0; 2399]].concat())
         .unwrap();
     assert_eq!(
         events.try_next().await.unwrap(),
@@ -452,7 +452,7 @@ async fn speculative_pause_retracts_on_resume_and_only_commits_after_600ms() {
     );
     assert!(wav.contains(&2100) && wav.contains(&2300));
     assert_eq!(early.unwrap(), Some(SpeechEvent::Partial("whole".into())));
-    mic.unbounded_send(vec![0; 5599]).unwrap();
+    mic.unbounded_send(vec![0; 1599]).unwrap();
     assert!(
         tokio::time::timeout(Duration::from_millis(30), events.next())
             .await

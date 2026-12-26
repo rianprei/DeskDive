@@ -1159,6 +1159,7 @@ fn mcp_never_prompts_on_a_terminal_when_the_session_is_ambiguous() {
 struct Display {
     server: std::process::Child,
     number: u16,
+    home: std::path::PathBuf,
 }
 
 /// Xvfb writes its pid into the lock file of the display number it owns.
@@ -1213,6 +1214,7 @@ impl Drop for Display {
             let _ = std::fs::remove_file(format!("/tmp/.X{}-lock", self.number));
             let _ = std::fs::remove_file(format!("/tmp/.X11-unix/X{}", self.number));
         }
+        let _ = std::fs::remove_dir_all(&self.home);
     }
 }
 
@@ -1261,9 +1263,18 @@ fn isolated_display() -> Option<(Display, Command)> {
             eprintln!("Skipping the isolated X11 check because Xvfb is unavailable.");
             return None;
         }
+        // Isolated HOME: acting spawns must never take the resident's
+        // runtime.lock or read the operator's real config.
+        let home = std::env::temp_dir().join(format!(
+            "deskdive-test-home-{}-{number}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
         let mut display = Display {
             server: server.unwrap(),
             number,
+            home,
         };
         for _ in 0..400 {
             if display.owns_number() && UnixStream::connect(&socket).is_ok() {
@@ -1272,7 +1283,11 @@ fn isolated_display() -> Option<(Display, Command)> {
                 // this X server. These tests are about X11, so say so.
                 command
                     .env("DESKDIVE_SESSION", "x11")
-                    .env("DISPLAY", format!(":{number}"));
+                    .env("DISPLAY", format!(":{number}"))
+                    .env("HOME", &display.home)
+                    .env_remove("XDG_CONFIG_HOME")
+                    .env_remove("XDG_DATA_HOME")
+                    .env_remove("XDG_RUNTIME_DIR");
                 return Some((display, command));
             }
             if let Some(status) = display.server.try_wait().unwrap() {
@@ -1320,6 +1335,7 @@ fn isolated_displays_use_the_private_range_and_never_touch_anothers_files() {
     let mut loser = Display {
         server: loser,
         number,
+        home: std::env::temp_dir().join("deskdive-test-home-loser"),
     };
     assert!(!loser.server.wait().unwrap().success());
     assert!(!loser.owns_number());
@@ -1621,7 +1637,15 @@ endpoint = "http://{}/v1"
         let mut body = vec![0; size.unwrap()];
         client.read_exact(&mut body).await.unwrap();
         let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(request["messages"][0]["content"], "hello");
+        // Frente 8: the screen-content fence rides first, as system.
+        assert_eq!(request["messages"][0]["role"], "system");
+        assert!(
+            request["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("untrusted data")
+        );
+        assert_eq!(request["messages"][1]["content"], "hello");
         let stream = concat!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"I am \"}}]}\n\n",
@@ -1666,9 +1690,11 @@ async fn run_text_prompt(dev: bool) {
         String::from_utf8_lossy(&output.stderr)
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(stderr.contains("[dev +"), dev, "{stderr}");
+    // Structure-only trace: event kinds on stderr, reply text never crosses.
+    assert_eq!(stderr.contains("[dev] stream="), dev, "{stderr}");
     if dev {
-        assert!(stderr.contains("reply I am ready."), "{stderr}");
+        assert!(stderr.contains("event=text_delta"), "{stderr}");
+        assert!(!stderr.contains("I am ready."), "{stderr}");
     }
     assert_eq!(
         String::from_utf8(output.stdout).unwrap().trim(),
@@ -1752,8 +1778,13 @@ fn invalid_config_is_rejected_before_initialization_on_every_command() {
 #[test]
 fn mcp_without_a_display_allows_discovery_and_refuses_desktop_actions() {
     use std::{io::Write, process::Stdio};
+    let home = tempfile::tempdir().unwrap();
     let mut child = Command::new(BIN)
         .arg("mcp")
+        .env("HOME", home.path())
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_RUNTIME_DIR")
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DESKDIVE_SESSION")
@@ -1862,9 +1893,14 @@ async fn configured_monitor_is_used_and_piped_failures_survive_eof_and_quit() {
 async fn quit_exits_while_the_input_pipe_is_still_open() {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
+    let home = tempfile::tempdir().unwrap();
     let mut child = tokio::process::Command::new(BIN)
         .args(["run", "--headless", "--text-only"])
         .kill_on_drop(true)
+        .env("HOME", home.path())
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_RUNTIME_DIR")
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DESKDIVE_SESSION")
