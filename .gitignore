@@ -19,3 +19,12 @@ __pycache__/
 .DS_Store
 Thumbs.db
 /target
+
+# Local secrets/session state (never commit)
+cookies.txt
+config.toml
+session.json
+credentials.json
+id_rsa
+id_rsa.*
+*.pem
