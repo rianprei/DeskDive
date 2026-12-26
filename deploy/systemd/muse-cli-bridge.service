@@ -1,0 +1,21 @@
+[Unit]
+Description=Muse CLI Bridge headless device daemon
+After=network-online.target
+Wants=network-online.target
+# StartLimit* so vale em [Unit]. Em [Service] o systemd ignora a chave
+# ("Unknown key 'StartLimitIntervalSec' in section [Service]") e vale o
+# default 5/10s, que com RestartSec=2 pode travar o daemon em failed.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+WatchdogSec=30
+ExecStart=/home/rianprei/.local/bin/muse-cli-bridge device daemon --workspace /home/rianprei/muse-bridge --workspace /home
+Restart=always
+RestartSec=2
+# Commands run by the daemon share its cgroup: an OOM-killed job must not stop it.
+OOMPolicy=continue
+
+[Install]
+WantedBy=default.target

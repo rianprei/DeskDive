@@ -1,0 +1,21 @@
+#!/bin/sh
+# Healthcheck do daemon muse-cli-bridge (timer de 2min).
+# Regra: se o daemon esta inactive/failed, tenta religar em TODA rodada
+# (com reset-failed). A versao anterior so reiniciava na transicao
+# active->inactive: se ja nascesse inactive (state persistido) ou o
+# restart falhasse, nunca mais tentava.
+LOG="$HOME/.local/state/muse-bridge/health.log"
+STATE="$HOME/.local/state/muse-bridge/health.state"
+mkdir -p "$(dirname "$LOG")"
+if systemctl --user is-active --quiet muse-cli-bridge.service; then cur=active; else cur=inactive; fi
+prev=$(cat "$STATE" 2>/dev/null || echo unknown)
+if [ "$cur" != "$prev" ]; then
+  echo "$(date -Is) bridge $prev -> $cur" >> "$LOG"
+  echo "$cur" > "$STATE"
+fi
+if [ "$cur" = inactive ]; then
+  echo "$(date -Is) bridge inactive: reset-failed + restart" >> "$LOG"
+  systemctl --user reset-failed muse-cli-bridge.service >> "$LOG" 2>&1
+  systemctl --user restart muse-cli-bridge.service >> "$LOG" 2>&1
+  echo "$(date -Is) restart issued (exit $?)" >> "$LOG"
+fi

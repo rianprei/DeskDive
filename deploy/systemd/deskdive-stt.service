@@ -1,0 +1,17 @@
+[Unit]
+Description=DeskDive local STT (faster-whisper, OpenAI-compatible /v1/audio/transcriptions)
+After=network-online.target
+# Sem isto vale o default 5 starts/10s: com RestartSec=3 um crash-loop
+# bate no limite e a unit fica failed ate o watchdog resetar (2min).
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+ExecStart=%h/.local/share/deskdive-stt/venv/bin/python %h/.local/share/deskdive-stt/server.py
+# Ajuste o modelo localmente; nao versione valores da maquina.
+Environment=STT_MODEL=small
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

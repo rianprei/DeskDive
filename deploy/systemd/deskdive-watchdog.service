@@ -1,0 +1,6 @@
+[Unit]
+Description=Watchdog DeskDive<->Muse (deskdive + STT + proxy /healthz, revive silencioso)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/deskdive-watchdog.sh

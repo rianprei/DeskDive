@@ -1,0 +1,6 @@
+[Unit]
+Description=Muse bridge healthcheck (log + auto-restart on drop)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/muse-bridge-healthcheck
