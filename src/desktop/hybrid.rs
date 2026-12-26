@@ -5,10 +5,12 @@
 //! masks native Wayland windows as black, whereas Wayland capture (KWin
 //! `ScreenShot2`, `grim`, or the ScreenCast portal) sees the real desktop.
 //!
-//! Safety boundaries are reported fail-closed:
-//! - XWayland XI2 does not reliably receive physical events while a native
-//!   Wayland window has focus, so `physical_input_monitoring` is `false` and
-//!   `intervention` is `None`.
+//! Safety boundaries:
+//! - Physical-input monitoring/intervention inherit the X11 backend's
+//!   XI2 stream (the same monitor X11 mode acts with on this desktop).
+//!   XI2 may miss physical events while a native Wayland window has
+//!   focus; that limitation is accepted here so hybrid can both see
+//!   the real desktop and act, instead of acting blind in X11 mode.
 //! - `active_window()` returns `Ok(None)` so stale XWayland focus never
 //!   misleads focus revalidation or `focus_window`.
 //! - `capture_exclusion` is `false` because X11 unmap+sync does not guarantee
@@ -214,9 +216,9 @@ impl Driver for HybridDesktop {
             capture: true,
             capture_exclusion: false,
             input_injection: x11_caps.input_injection,
-            physical_input_monitoring: false,
-            keyboard_confirmation: false,
-            intervention: None,
+            physical_input_monitoring: x11_caps.physical_input_monitoring,
+            keyboard_confirmation: x11_caps.keyboard_confirmation,
+            intervention: x11_caps.intervention,
         }
     }
 }
