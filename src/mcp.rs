@@ -14,8 +14,8 @@ use xxhash_rust::xxh3::xxh3_128;
 
 use crate::{
     control::{
-        self, Action, ControlError, ControlHandle, ControlStatus, Envelope, SessionEvent,
-        SessionState, Update,
+        self, Action, ActionBlock, ActionBlockStep, ControlError, ControlHandle, ControlStatus,
+        Envelope, SessionEvent, SessionState, Update,
     },
     daemon::{DaemonIpc, GrantOwner},
     desktop::{CaptureRequest, DesktopError, NormRect, Observation, Rect},
@@ -311,7 +311,7 @@ async fn dispatch(
                 .unwrap_or("2025-11-25");
             Ok(json!({
                 "protocolVersion":version,
-                "capabilities":{"tools":{"listChanged":false}},
+                "capabilities":{"tools":{"listChanged":false},"experimental":{"workflow_v1":true,"return_observation":true}},
                 "serverInfo":{"name":"deskdive","version":env!("CARGO_PKG_VERSION")}
             }))
         }
@@ -395,6 +395,25 @@ fn tools() -> Value {
                 "description":"How long to let the screen settle before the capture. Default 400."}
         }
     });
+    let workflow_step = json!({
+        "type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,
+        "properties":{
+            "move":{"type":"object","required":["target"],"properties":{"target":target}},
+            "click":{"type":"object","required":["target"],"properties":{"target":target,"button":{"type":"string","enum":["left","right","middle"]},"count":{"type":"integer","minimum":1,"maximum":3}}},
+            "scroll":{"type":"object","required":["target","delta"],"properties":{"target":target,"delta":{"type":"integer","minimum":-20,"maximum":20}}},
+            "type_text":{"type":"object","required":["text"],"properties":{"text":text}},
+            "press_key":{"type":"object","required":["chord"],"properties":{"chord":{"type":"array","items":text,"minItems":1,"maxItems":8}}},
+            "wait":{"type":"object","required":["ms"],"properties":{"ms":{"type":"integer","minimum":0,"maximum":1000}}}
+        }
+    });
+    let workflow = json!({
+        "type":"object","additionalProperties":false,"required":["steps"],
+        "description":"workflow_v1: 1 to 12 steps in one call (move, click, scroll, type_text, press_key, wait), at least one effect, text totals at most 256 characters, waits at most 1000 ms each and 2000 ms total, 12 s deadline. Steps run in order under the envelope pin; the first error, review or deadline discards the remaining steps. checkpoints lists up to 3 strictly increasing 1-based step numbers before the final step; each returns a JPEG after that step and re-pins later steps to that frame.",
+        "properties":{
+            "steps":{"type":"array","items":workflow_step,"minItems":1,"maxItems":12},
+            "checkpoints":{"type":"array","items":{"type":"integer","minimum":1},"maxItems":3}
+        }
+    });
     json!([
         {"name":"desktop_observe","description":"Capture a HUD-free JPEG. Optional roi crops pixels after capture and keeps full source bounds, so desktop_act points remain normalized to the full observation. Optional region crops the capture itself; the returned observation bounds become the crop and desktop_act points are normalized within that cropped frame.","inputSchema":{
             "type":"object","additionalProperties":false,"properties":{
@@ -404,8 +423,8 @@ fn tools() -> Value {
                 "region":region,
                 "since_observation_id":{"type":"integer","minimum":0,"description":"Pass the latest observation ID from this connection to omit unchanged images."}
             }}},
-        {"name":"desktop_act","description":"Submit one action or update with the observed envelope. Guide blocks desktop input. DryRun returns a plan. StepConfirm and destructive actions require local confirmation. Set observe to get the screen after the action in the same reply, which saves a desktop_observe call.","inputSchema":{
-            "type":"object","properties":{"envelope":envelope,"action":action,"update":update,"observe":observe},"additionalProperties":false}},
+        {"name":"desktop_act","description":"Submit one action, update or workflow with the observed envelope. Guide blocks desktop input. DryRun returns a plan. StepConfirm and destructive actions require local confirmation. Set return_observation (or its legacy alias observe) to get the screen after the action or workflow in the same reply, which saves a desktop_observe call. A workflow batches 1 to 12 steps into this one call instead of one call per step.","inputSchema":{
+            "type":"object","properties":{"envelope":envelope,"action":action,"update":update,"workflow":workflow,"observe":observe,"return_observation":observe},"additionalProperties":false}},
         {"name":"overlay_annotate","description":"Append shapes on the captured desktop, including in Guide. An empty list clears the canvas. Unavailable during review.","inputSchema":{
             "type":"object","properties":{"envelope":envelope,"base_revision":number,"shapes":{"type":"array","items":shape}},"required":["shapes"],"additionalProperties":false}},
         {"name":"session_status","description":"Read the current session state and revision counters.","inputSchema":empty},
@@ -422,7 +441,43 @@ struct Act {
     envelope: Option<Envelope>,
     action: Option<Action>,
     update: Option<Update>,
+    workflow: Option<WorkflowArgs>,
     observe: Option<Value>,
+    return_observation: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkflowArgs {
+    steps: Vec<ActionBlockStep>,
+    #[serde(default)]
+    checkpoints: Vec<usize>,
+}
+
+/// Upstream caps the canonical workflow request at 16 KiB.
+const WORKFLOW_MAX_REQUEST_BYTES: usize = 16_384;
+const WORKFLOW_MAX_CHECKPOINTS: usize = 3;
+
+fn validated_workflow(args: &WorkflowArgs) -> Result<(), Value> {
+    if serde_json::to_vec(&args.steps)
+        .map_or(true, |bytes| bytes.len() > WORKFLOW_MAX_REQUEST_BYTES)
+    {
+        return Err(error(-32602, "workflow request exceeds 16384 bytes"));
+    }
+    ActionBlock::workflow(args.steps.clone()).map_err(|err| error(-32602, err.to_string()))?;
+    let valid_checkpoints = args.checkpoints.len() <= WORKFLOW_MAX_CHECKPOINTS
+        && args
+            .checkpoints
+            .iter()
+            .all(|step| (1..args.steps.len()).contains(step))
+        && args.checkpoints.windows(2).all(|pair| pair[0] < pair[1]);
+    if !valid_checkpoints {
+        return Err(error(
+            -32602,
+            "checkpoints must be up to 3 strictly increasing step numbers before the final step",
+        ));
+    }
+    Ok(())
 }
 
 const DEFAULT_SETTLE_MS: u64 = 400;
@@ -696,6 +751,22 @@ async fn call(
         }
         "desktop_act" => {
             let act: Act = params(args)?;
+            if act.observe.is_some() && act.return_observation.is_some() {
+                return Err(error(
+                    -32602,
+                    "Provide return_observation or its observe alias, not both",
+                ));
+            }
+            let follow = act.return_observation.or(act.observe);
+            if let Some(workflow) = act.workflow {
+                if act.action.is_some() || act.update.is_some() {
+                    return Err(error(-32602, "Provide one action, update or workflow"));
+                }
+                validated_workflow(&workflow)?;
+                let after = follow_up(follow)?;
+                let header = act.envelope.unwrap_or_else(implicit);
+                return run_workflow(endpoint, header, workflow, after, last).await;
+            }
             let update = match (act.action, act.update) {
                 (Some(action), None) => Update::Ready(action),
                 (
@@ -706,9 +777,9 @@ async fn call(
                         | Update::Block(_)),
                     ),
                 ) => update,
-                _ => return Err(error(-32602, "Provide one action or semantic update")),
+                _ => return Err(error(-32602, "Provide one action, update or workflow")),
             };
-            after = follow_up(act.observe)?;
+            after = follow_up(follow)?;
             (act.envelope.unwrap_or_else(implicit), update)
         }
         _ => {
@@ -766,6 +837,214 @@ async fn call(
         }
         Err(err) => Ok(with_note(data, host_error(err))),
     }
+}
+
+/// Run one workflow_v1 batch in a single MCP call. Checkpoints split the
+/// batch into owner segments: each segment keeps the envelope pin, a
+/// checkpoint capture re-pins the remaining steps to the fresh frame, and
+/// the first error, review, plan or deadline discards the tail. Images
+/// are discarded when a review or a dry-run plan stops the batch.
+async fn run_workflow(
+    endpoint: Endpoint<'_>,
+    mut header: Envelope,
+    workflow: WorkflowArgs,
+    after: Option<(Observe, Duration)>,
+    last: &mut Option<SentView>,
+) -> Result<Value, Value> {
+    let total = workflow.steps.len();
+    let mut boundaries = workflow.checkpoints.clone();
+    boundaries.push(total);
+    let deadline = tokio::time::Instant::now() + ActionBlock::WORKFLOW_DEADLINE;
+    let mut start = 0usize;
+    let mut completed = 0usize;
+    let mut segments = Vec::new();
+    let mut checkpoint_meta = Vec::new();
+    let mut checkpoint_images = Vec::new();
+    let mut checkpoint_error: Option<Value> = None;
+    let mut stop: Option<(&'static str, bool)> = None;
+    let mut discard_images = false;
+    for boundary in boundaries {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            segments.push(json!({"status":"failed","reason":"Workflow deadline exceeded; remaining steps discarded"}));
+            stop = Some(("workflow_aborted", true));
+            break;
+        }
+        let block =
+            ActionBlock::workflow_segment(workflow.steps[start..boundary].to_vec(), remaining)
+                .map_err(|err| error(-32602, err.to_string()))?;
+        let update = brain::validated(Update::Block(block)).map_err(|err| match err {
+            ModelError::Protocol(reason) => error(-32602, reason),
+            other => error(-32602, other.to_string()),
+        })?;
+        let outcome = match endpoint
+            .host
+            .submit(Some(GrantOwner::Mcp), header.clone(), update)
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(err) if segments.is_empty() => return failure_host(err),
+            Err(err) => {
+                segments.push(json!({"status":"failed","reason":err.to_string()}));
+                stop = Some(("workflow_aborted", true));
+                break;
+            }
+        };
+        let data = submission_result(outcome)?;
+        let structured = data["structuredContent"].clone();
+        segments.push(structured.clone());
+        match structured["status"].as_str() {
+            Some("block") => match structured["outcome"]["status"].as_str() {
+                Some("completed") => completed = boundary,
+                Some("planned") => {
+                    stop = Some(("planned", false));
+                    discard_images = true;
+                }
+                _ => {
+                    completed += structured["outcome"]["completed_steps"]
+                        .as_u64()
+                        .unwrap_or(0) as usize;
+                    let reviewing = structured["outcome"]["state"].as_str() == Some("reviewing");
+                    discard_images = reviewing;
+                    stop = Some(("workflow_aborted", true));
+                }
+            },
+            Some("reviewing") => {
+                stop = Some(("reviewing", false));
+                discard_images = true;
+            }
+            Some("planned") => {
+                stop = Some(("planned", false));
+                discard_images = true;
+            }
+            _ => stop = Some(("workflow_aborted", true)),
+        }
+        if stop.is_some() {
+            break;
+        }
+        start = boundary;
+        if boundary == total {
+            break;
+        }
+        // Checkpoint: capture, then re-pin the tail to the fresh frame.
+        if let Some((_, settle)) = &after {
+            tokio::time::sleep(*settle).await;
+        }
+        let status = match endpoint.host.status().await {
+            Ok(status) if !control::blocked(status.state) => status,
+            Ok(status) => {
+                checkpoint_error = Some(blocked(status.state));
+                stop = Some(("workflow_aborted", true));
+                break;
+            }
+            Err(err) => {
+                checkpoint_error = Some(host_error(err));
+                stop = Some(("workflow_aborted", true));
+                break;
+            }
+        };
+        let request = CaptureRequest {
+            monitor_id: after
+                .as_ref()
+                .and_then(|(capture, _)| capture.monitor_id.clone()),
+            max_size: after.as_ref().and_then(|(capture, _)| capture.max_size),
+            region: None,
+        };
+        let roi = after.as_ref().and_then(|(capture, _)| capture.roi);
+        match endpoint.host.observe(request, roi).await {
+            Ok(observation) => {
+                checkpoint_meta.push(json!({
+                    "step": boundary,
+                    "observation_id": observation.observation_id,
+                    "bounds": observation.bounds,
+                }));
+                checkpoint_images.push(json!({
+                    "type":"image","mimeType":"image/jpeg",
+                    "data": STANDARD.encode(&observation.image),
+                }));
+                header = envelope(&status);
+                header.observation_id = Some(observation.observation_id);
+            }
+            Err(err) => {
+                // The tail stays pinned to the previous frame.
+                checkpoint_error = Some(host_error(err));
+            }
+        }
+    }
+    let (status, is_error) = stop.unwrap_or(("workflow_completed", false));
+    if discard_images {
+        checkpoint_images.clear();
+        checkpoint_meta.clear();
+    }
+    let mut data = json!({
+        "status": status,
+        "workflow": true,
+        "completed_steps": completed,
+        "planned_steps": total,
+        "segments": segments,
+        "checkpoints": checkpoint_meta,
+    });
+    if let Some(reason) = checkpoint_error {
+        data["checkpoint_error"] = if reason["message"].is_null() {
+            reason
+        } else {
+            reason["message"].clone()
+        };
+    }
+    let Some((capture, settle)) = after.filter(|_| !discard_images) else {
+        if checkpoint_images.is_empty() {
+            return Ok(tool_result(data, is_error));
+        }
+        let mut content = vec![json!({"type":"text","text":data.to_string()})];
+        content.extend(checkpoint_images);
+        return Ok(json!({"content":content,"isError":is_error}));
+    };
+    tokio::time::sleep(settle).await;
+    let status = match endpoint.host.status().await {
+        Ok(status) if !control::blocked(status.state) => status,
+        Ok(status) => {
+            return Ok(with_images(
+                with_note(tool_result(data, is_error), blocked(status.state)),
+                checkpoint_images,
+            ));
+        }
+        Err(err) => {
+            return Ok(with_images(
+                with_note(tool_result(data, is_error), host_error(err)),
+                checkpoint_images,
+            ));
+        }
+    };
+    let request = CaptureRequest {
+        monitor_id: capture.monitor_id.clone(),
+        max_size: capture.max_size,
+        region: None,
+    };
+    match endpoint.host.observe(request, capture.roi).await {
+        Ok(observation) => {
+            let mut header = envelope(&status);
+            header.observation_id = Some(observation.observation_id);
+            let reply = frame_encoded(header, observation, capture, last, Some(data)).await?;
+            Ok(with_images(reply, checkpoint_images))
+        }
+        Err(err) => Ok(with_images(
+            with_note(tool_result(data, is_error), host_error(err)),
+            checkpoint_images,
+        )),
+    }
+}
+
+/// Checkpoint JPEGs ride between the text meta and the final frame.
+fn with_images(mut response: Value, images: Vec<Value>) -> Value {
+    if images.is_empty() {
+        return response;
+    }
+    if let Some(content) = response["content"].as_array_mut() {
+        for (offset, image) in images.into_iter().enumerate() {
+            content.insert(1 + offset, image);
+        }
+    }
+    response
 }
 
 /// Attach the reason the follow-up frame is missing to the action's own result.
