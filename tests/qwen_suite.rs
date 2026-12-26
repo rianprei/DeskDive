@@ -93,6 +93,7 @@ impl Client {
             endpoint: Some(format!("ws://{}", listener.local_addr().unwrap())),
             thinking: None,
             transcription_language: None,
+            transcription_prompt: None,
             reasoning_effort: None,
             api_key_env: None,
             cache: None,

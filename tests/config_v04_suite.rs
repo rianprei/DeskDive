@@ -614,6 +614,7 @@ fn env_lookup_permissions_is_v1_decide_and_gemini_probe_url() {
         api_key_env: None,
         thinking: None,
         transcription_language: None,
+        transcription_prompt: None,
         reasoning_effort: None,
         cache: None,
         voice: None,

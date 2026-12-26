@@ -437,6 +437,8 @@ pub struct ControlConfig {
     /// Keep the HUD off screen until a request uses the desktop, and take it
     /// away again when the session is stopped.
     pub hud_auto: bool,
+    /// UI locale; also picks the local TTS voice for brain replies.
+    pub locale: crate::i18n::Locale,
 }
 
 const DOUBLE_ESCAPE_WINDOW: Duration = Duration::from_millis(350);
@@ -452,6 +454,12 @@ impl From<&crate::config::AppConfig> for ControlConfig {
         Self {
             memory: app.memory.clone(),
             motion_trail: app.ui.motion_trail,
+            locale: app
+                .ui
+                .locale
+                .as_deref()
+                .and_then(crate::i18n::Locale::from_tag)
+                .unwrap_or_default(),
             ..Self::from(&app.control)
         }
     }
@@ -482,6 +490,7 @@ impl From<&crate::config::ControlSettings> for ControlConfig {
             },
             hud_handoff: false,
             hud_auto: false,
+            locale: crate::i18n::Locale::En,
         }
     }
 }

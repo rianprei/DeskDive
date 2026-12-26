@@ -131,6 +131,10 @@ pub struct ProviderConfig {
     pub reasoning_effort: Option<String>,
     /// Input language for OpenAI-compatible transcription. Omit for provider defaults.
     pub transcription_language: Option<String>,
+    /// Vocabulary hint sent as the transcription prompt (e.g. the wake word,
+    /// which pt Whisper otherwise hears as a common word).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcription_prompt: Option<String>,
     pub vision_max_edge: Option<u32>,
     pub vision_detail: Option<String>,
     pub cache: Option<ProviderCacheConfig>,
@@ -476,6 +480,7 @@ impl ProviderConfig {
             voice: None,
             headers: self.headers.clone(),
             transcription_language: self.transcription_language.clone(),
+            transcription_prompt: self.transcription_prompt.clone(),
         }
     }
 

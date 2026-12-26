@@ -376,6 +376,21 @@ impl Owner {
         if self.status.state == Terminated {
             self.rest_hud().await;
         }
+        if state == Paused && !self.reply_text.trim().is_empty() {
+            // A pause must not swallow a reply that already arrived: keep it
+            // on the pill (new generation) and speak what was received.
+            let shown: String = self
+                .reply_text
+                .chars()
+                .rev()
+                .take(160)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            self.feedback().send(HudCueKind::Reply(shown));
+            self.speak_reply();
+        }
         if leaving_running {
             self.takeover_until = Some(Instant::now());
         }

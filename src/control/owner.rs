@@ -113,6 +113,20 @@ pub(super) struct Owner {
     shapes: Vec<OverlayShape>,
     last_escape: Option<InputEvent>,
     takeover_until: Option<Instant>,
+    /// Physical input right after a local submit (the Enter key, the click
+    /// that sent the command, queued XI2 events from typing) must not pause
+    /// the turn it just started.
+    submit_grace_until: Option<Instant>,
+    /// XI2 reports every non-Escape key as "Key", so the editor's Enter
+    /// cannot be told from typing. After a typed submit only, shield
+    /// generic keys briefly; voice turns get no key shield.
+    key_grace_until: Option<Instant>,
+    /// The user grabbed keyboard/mouse while the brain was only thinking:
+    /// let the reply finish, but pause before the next desktop action.
+    takeover_pending: bool,
+    /// Accumulated brain reply text for the HUD and local TTS.
+    reply_text: String,
+    reply_spoken: bool,
     progress: gate::ProgressGuard,
     verify_budget: work::VerifyBudget,
     decider_calls_saved: u64,
@@ -244,6 +258,11 @@ impl Owner {
             shapes: Vec::new(),
             last_escape: None,
             takeover_until: None,
+            submit_grace_until: None,
+            key_grace_until: None,
+            takeover_pending: false,
+            reply_text: String::new(),
+            reply_spoken: false,
             progress: gate::ProgressGuard::default(),
             verify_budget: work::VerifyBudget::default(),
             decider_calls_saved: 0,
@@ -749,6 +768,15 @@ impl Owner {
             || self.job.is_some() && self.pending.is_none()
             || (self.status.state == Listening
                 && self.takeover_until.is_some_and(|until| event.at <= until));
+        let is_motion = matches!(event.kind, InputKind::Motion { .. });
+        let generic_key =
+            matches!(&event.kind, InputKind::Key { key, .. } if key == "Key");
+        // Input that can be the submit itself: Enter, pointer, scroll.
+        // Any other key is a deliberate takeover even inside the grace.
+        let submit_input = is_motion
+            || matches!(event.kind, InputKind::Button { .. } | InputKind::Scroll { .. })
+            || matches!(&event.kind, InputKind::Key { key, .. }
+                if key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return"));
         let takeover = match event.kind {
             InputKind::Key {
                 ref key,
@@ -813,6 +841,39 @@ impl Owner {
             InputKind::Scroll { delta } => delta != 0,
         };
         if takeover && (running || self.status.state == Reviewing) {
+            // The submit itself (Enter/click, plus XI2 events queued while
+            // typing in the editor) can land after the turn starts Running.
+            // That input asked for the turn; it must not cancel it.
+            if self.status.state == Running
+                && ((submit_input
+                    && self
+                        .submit_grace_until
+                        .is_some_and(|until| event.at <= until))
+                    || (generic_key
+                        && self
+                            .key_grace_until
+                            .is_some_and(|until| event.at <= until)))
+            {
+                return;
+            }
+            // While the brain is only thinking (no capture/action job, no
+            // review, no tool executing) ordinary keyboard/mouse use is not
+            // a takeover: the reply must still be delivered. Remember it
+            // and pause before the next desktop action instead (submit()).
+            // Escape above still pauses immediately.
+            // Only pointer motion defers: moving the mouse while waiting
+            // for a reply is ambient. A key press or click is a deliberate
+            // takeover and still pauses at once (reply is preserved).
+            if self.status.state == Running
+                && is_motion
+                && self.dialogue.is_some()
+                && self.job.is_none()
+                && self.pending.is_none()
+                && self.active_command.is_none()
+            {
+                self.takeover_pending = true;
+                return;
+            }
             let _ = self.interrupt(Paused).await;
         }
     }
@@ -872,6 +933,7 @@ impl Owner {
             }
             SetLocale(locale) => {
                 self.local_locale = locale;
+                self.config.locale = locale;
                 self.overlay.set_locale(locale);
             }
             SetHudAnchor(anchor) => {
@@ -1264,6 +1326,14 @@ impl Owner {
 
     async fn submit(&mut self, envelope: Envelope, mut update: Update, reply: Destination) {
         let from_brain = reply.caller.is_none() && !self.instant_turn && self.dialogue.is_some();
+        if from_brain && self.takeover_pending && gate::acts_on_desktop(&update) {
+            // Deferred takeover: the user took the desktop back while the
+            // brain was thinking. The reply text was already delivered;
+            // do not act on the desktop now.
+            self.takeover_pending = false;
+            let _ = self.interrupt(Paused).await;
+            return;
+        }
         if let Some(rejected) = self.reject(&envelope, &update, from_brain) {
             self.respond(reply, rejected);
             return;

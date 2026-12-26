@@ -22,6 +22,7 @@ pub fn normalize_v03(config: &RoutingConfig) -> Result<AppConfig, ModelError> {
                         thinking: p.thinking,
                         reasoning_effort: p.reasoning_effort.clone(),
                         transcription_language: p.transcription_language.clone(),
+                        transcription_prompt: p.transcription_prompt.clone(),
                         ..Default::default()
                     },
                 )

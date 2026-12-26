@@ -7,7 +7,8 @@
 //! spellings, with a small edit tolerance after a greeting.
 
 const HELLO: &[&str] = &[
-    "hey", "hei", "hej", "he", "hi", "hai", "ey", "hallo", "hello", "hell", "ok", "okay",
+    "hey", "hei", "hej", "he", "hi", "hai", "ey", "hallo", "hello", "hell", "ok", "okay", "oi",
+    "ola", "opa", "eai", "alo",
 ];
 const BYE: &[&str] = &[
     "tschüss", "tschüß", "tschüs", "tschuess", "tschues", "tschuss", "tschus", "tschau", "ciao",
@@ -59,7 +60,9 @@ impl WakeGate {
         if let Some(end) = find_phrase(&words, HELLO, &self.words) {
             self.awake = true;
             let rest = tokens[end..].join(" ");
-            let rest = rest.trim_start_matches(|c: char| !c.is_alphanumeric()).trim();
+            let rest = rest
+                .trim_start_matches(|c: char| !c.is_alphanumeric())
+                .trim();
             return if rest.is_empty() {
                 Heard::Woke
             } else {
@@ -68,7 +71,26 @@ impl WakeGate {
         }
         if let Some(rest) = strip(&self.words, text) {
             self.awake = true;
-            return Heard::Command(rest.to_string());
+            return if rest.is_empty() {
+                Heard::Woke
+            } else {
+                Heard::Command(rest.to_string())
+            };
+        }
+        // No greeting: a leading near-miss of the name still wakes. Whisper
+        // pt hears "deskdive" as e.g. "edskdive"; the edit tolerance in
+        // is_name keeps real words like "desculpe" (distance 3) asleep.
+        if let Some(end) = leading_name(&words, &self.words) {
+            self.awake = true;
+            let rest = tokens[end..].join(" ");
+            let rest = rest
+                .trim_start_matches(|c: char| !c.is_alphanumeric())
+                .trim();
+            return if rest.is_empty() {
+                Heard::Woke
+            } else {
+                Heard::Command(rest.to_string())
+            };
         }
         if self.awake {
             Heard::Command(text.to_string())
@@ -105,6 +127,31 @@ fn find_phrase(words: &[String], greetings: &[&str], names: &[String]) -> Option
     None
 }
 
+/// Index just past a leading fuzzy name (one or two tokens), if present.
+fn leading_name(words: &[String], names: &[String]) -> Option<usize> {
+    let one = words.first()?;
+    if one.chars().count() < 6 {
+        return None;
+    }
+    for name in names {
+        let name = fold(&normalize(name));
+        // Short names fold onto real words ("Diver" -> "Dive"); only long
+        // names get fuzzy leading matching.
+        if name.chars().count() < 6 {
+            continue;
+        }
+        if is_name(one, &name) {
+            return Some(1);
+        }
+        if let Some(two) = words.get(1)
+            && is_name(&format!("{one}{two}"), &name)
+        {
+            return Some(2);
+        }
+    }
+    None
+}
+
 /// Strip a leading wake word, exact match only. Returns the rest.
 pub(super) fn strip<'a>(words: &[String], text: &'a str) -> Option<&'a str> {
     let text = text.trim_start();
@@ -128,6 +175,16 @@ fn normalize(token: &str) -> String {
         .chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            other => other,
+        })
         .collect()
 }
 
@@ -184,7 +241,10 @@ mod tests {
     #[test]
     fn disabled_gate_passes_everything() {
         let mut g = WakeGate::new(false, &[]);
-        assert_eq!(g.hear("öffne Safari"), Heard::Command("öffne Safari".into()));
+        assert_eq!(
+            g.hear("öffne Safari"),
+            Heard::Command("öffne Safari".into())
+        );
         assert!(!g.sleeping());
     }
 
@@ -201,7 +261,10 @@ mod tests {
         let mut g = gate();
         assert_eq!(g.hear("Hey Skydive!"), Heard::Woke);
         assert!(!g.sleeping());
-        assert_eq!(g.hear("Öffne Safari."), Heard::Command("Öffne Safari.".into()));
+        assert_eq!(
+            g.hear("Öffne Safari."),
+            Heard::Command("Öffne Safari.".into())
+        );
     }
 
     #[test]
@@ -211,12 +274,20 @@ mod tests {
             g.hear("Hey, Skydive, kreise die Uhr ein."),
             Heard::Command("kreise die Uhr ein.".into())
         );
-        assert_eq!(g.hear("Hey Sky Dive öffne Mail"), Heard::Command("öffne Mail".into()));
+        assert_eq!(
+            g.hear("Hey Sky Dive öffne Mail"),
+            Heard::Command("öffne Mail".into())
+        );
     }
 
     #[test]
     fn whisper_spellings_are_recognised() {
-        for t in ["Hey Skydeif.", "Hei Skaidaiv", "Hallo Skydiver", "Okay, Skydive."] {
+        for t in [
+            "Hey Skydeif.",
+            "Hei Skaidaiv",
+            "Hallo Skydiver",
+            "Okay, Skydive.",
+        ] {
             let mut g = gate();
             assert_eq!(g.hear(t), Heard::Woke, "{t}");
         }
@@ -239,8 +310,31 @@ mod tests {
     fn name_without_greeting_is_an_exact_prefix_only() {
         let mut g = gate();
         assert_eq!(g.hear("Diver in the room"), Heard::Ignored);
-        assert_eq!(g.hear("Skydive, open Safari."), Heard::Command("open Safari.".into()));
+        assert_eq!(
+            g.hear("Skydive, open Safari."),
+            Heard::Command("open Safari.".into())
+        );
         assert!(!g.sleeping());
+    }
+
+    #[test]
+    fn portuguese_wake_phrases() {
+        let mut g = WakeGate::new(true, &["deskdive".into()]);
+        assert_eq!(g.hear("Oi, DeskDive."), Heard::Woke);
+        assert_eq!(
+            g.hear("Olá DeskDive, abre a calculadora"),
+            Heard::Command("abre a calculadora".into())
+        );
+        // Whisper pt near-misses wake; the real word "desculpe" does not.
+        let mut g = WakeGate::new(true, &["deskdive".into()]);
+        assert_eq!(
+            g.hear("edskdive, responde oi"),
+            Heard::Command("responde oi".into())
+        );
+        let mut g = WakeGate::new(true, &["deskdive".into()]);
+        assert_eq!(g.hear("Desculpe."), Heard::Ignored);
+        assert_eq!(g.hear("Oi, desculpe!"), Heard::Ignored);
+        assert!(g.sleeping());
     }
 
     #[test]

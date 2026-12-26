@@ -955,10 +955,17 @@ impl Renderer {
                 PillState::Editing | PillState::Reviewing(_) => StatusEditing,
             };
             if *state != PillState::Editing {
+                // Transcript while listening, brain reply afterwards: the
+                // pill text wins over the static status label.
+                let label = if command.trim().is_empty() {
+                    c.text(key)
+                } else {
+                    command.trim()
+                };
                 self.wrapped(
                     &mut p,
                     layout.status,
-                    c.text(key),
+                    label,
                     s,
                     Weight::SEMIBOLD,
                     Align::Left,

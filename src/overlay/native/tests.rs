@@ -947,7 +947,7 @@ async fn feedback_rejects_old_generations_and_sequences_and_cannot_edit_a_draft(
         .pill(
             &PillState::Running,
             hud.layout.as_ref().unwrap(),
-            "open calendar",
+            "",
             None,
         )
         .unwrap();
@@ -1464,7 +1464,7 @@ async fn drag_is_discrete_on_full_frames_and_expires_with_phase() {
         .pill(
             &PillState::Running,
             hud.layout.as_ref().unwrap(),
-            "open calendar",
+            "",
             None,
         )
         .unwrap();

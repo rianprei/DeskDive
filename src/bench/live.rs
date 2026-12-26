@@ -50,6 +50,7 @@ async fn grounder_ui_round_trip() {
             api_key_env: None,
             thinking: None,
             transcription_language: None,
+            transcription_prompt: None,
             reasoning_effort: None,
             cache: None,
             voice: None,

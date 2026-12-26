@@ -206,6 +206,7 @@ pub(in crate::overlay) struct Cues {
 #[derive(Default)]
 pub(in crate::overlay) struct Animation {
     pub partial: String,
+    pub reply: String,
     phase: Option<(HudPhase, Instant)>,
     target: Option<(HudTarget, Instant)>,
     finished: Option<Instant>,
@@ -216,6 +217,10 @@ pub(in crate::overlay) struct Animation {
 
 impl Animation {
     pub(super) fn accept(&mut self, state: &PillState, cue: HudCue, partial_canvas: bool) {
+        if let HudCueKind::Reply(text) = &cue.kind {
+            self.reply = text.clone();
+            return;
+        }
         if *state == PillState::Listening {
             if let HudCueKind::Partial(text) = cue.kind {
                 self.partial = text;
@@ -226,7 +231,7 @@ impl Animation {
             return;
         }
         match cue.kind {
-            HudCueKind::Partial(_) | HudCueKind::Pointer { .. } => {}
+            HudCueKind::Partial(_) | HudCueKind::Reply(_) | HudCueKind::Pointer { .. } => {}
             HudCueKind::Phase(p) => {
                 self.phase = Some((p, cue.at));
                 if p != HudPhase::Dragging {
@@ -259,10 +264,18 @@ impl Animation {
         }
     }
 
+    pub(super) fn reset_keep_reply(&mut self) {
+        *self = Self {
+            reply: std::mem::take(&mut self.reply),
+            ..Self::default()
+        };
+    }
+
     pub(super) fn finish_turn(&mut self) {
         *self = Self {
             click: self.click,
             shortcut: self.shortcut.take(),
+            reply: std::mem::take(&mut self.reply),
             ..Self::default()
         };
     }

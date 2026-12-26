@@ -541,6 +541,46 @@ async fn foreign_motion_over_the_deadband_takes_over_like_physical_input() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn physical_input_while_brain_thinks_delivers_reply_then_pauses_before_action() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let mut events = control.events().await.unwrap();
+    control.command("responda oi".into()).await.unwrap();
+    until_inputs(&io, 2).await;
+    assert_eq!(control.status().await.unwrap().state, SessionState::Running);
+    // The submit's own Enter and mouse movement while the brain thinks
+    // must not cancel the turn (the post-submit self-pause bug).
+    io.physical(key("enter"));
+    io.physical(InputKind::Motion { dx: 50., dy: 50. });
+    tokio::task::yield_now().await;
+    assert_eq!(control.status().await.unwrap().state, SessionState::Running);
+    // Past the submit grace window, grabbing the mouse still only defers:
+    // no action is executing, so the reply must be delivered.
+    tokio::time::advance(Duration::from_secs(2)).await;
+    io.physical(InputKind::Motion { dx: 50., dy: 50. });
+    tokio::task::yield_now().await;
+    assert_eq!(control.status().await.unwrap().state, SessionState::Running);
+    let (_, brain) = io.brains.lock().unwrap()[0].clone();
+    brain
+        .unbounded_send(BrainEvent::TextDelta("oi".into()))
+        .unwrap();
+    loop {
+        match timeout(Duration::from_secs(2), events.recv()).await {
+            Ok(Ok(SessionEvent::Text(text))) => {
+                assert_eq!(text, "oi");
+                break;
+            }
+            Ok(Ok(_)) => continue,
+            other => panic!("expected reply text, got {other:?}"),
+        }
+    }
+    // But the deferred takeover pauses before the brain acts on the desktop.
+    queue_brain_update(&io, &control, Update::Ready(Action::Text("x".into()))).await;
+    until_state(&control, SessionState::Paused).await;
+    assert!(io.applied.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn foreign_double_escape_terminates_the_session() {
     let io = Arc::new(Harness::default());
     let control = io.start().await;
@@ -3019,6 +3059,7 @@ async fn duplex_speech_keeps_bounded_deadline_and_passthrough_ignores_idle_deadl
             api_key_env: None,
             thinking: None,
             transcription_language: None,
+            transcription_prompt: None,
             reasoning_effort: None,
             cache: None,
             voice: None,
@@ -7263,7 +7304,10 @@ async fn auto_hud_starts_hidden_and_returns_after_use() {
         .await
         .unwrap();
     let entries = trace();
-    let wake = entries.iter().position(|entry| *entry == "wake").expect("wake");
+    let wake = entries
+        .iter()
+        .position(|entry| *entry == "wake")
+        .expect("wake");
     let rest = entries.iter().position(|entry| *entry == "rest").unwrap();
     assert!(wake > rest, "{entries:?}");
     assert!(!control.status().await.unwrap().hud_hidden);

@@ -632,6 +632,64 @@ impl Owner {
         }
     }
 
+    /// A local turn just started: shield it from the submit's own input
+    /// and clear the previous reply from the HUD.
+    pub(super) fn arm_local_turn(&mut self) {
+        self.submit_grace_until = Some(Instant::now() + Duration::from_millis(1500));
+        self.key_grace_until = matches!(
+            self.command_origin,
+            Some(CommandOrigin::LocalText | CommandOrigin::Cli | CommandOrigin::Tui)
+        )
+        .then(|| Instant::now() + Duration::from_millis(600));
+        self.takeover_pending = false;
+        self.reply_text.clear();
+        self.reply_spoken = false;
+        self.feedback().send(HudCueKind::Reply(String::new()));
+    }
+
+    /// Speak the accumulated reply with a local TTS when the brain has no
+    /// audio output of its own. Best-effort: no TTS binary, no speech.
+    pub(super) fn speak_reply(&mut self) {
+        if self.reply_spoken || self.muted || self.models.capabilities.brain_audio_output {
+            return;
+        }
+        if !matches!(
+            self.command_origin,
+            None | Some(
+                CommandOrigin::LocalText
+                    | CommandOrigin::CommittedSpeech
+                    | CommandOrigin::Cli
+                    | CommandOrigin::Tui
+            )
+        ) {
+            return;
+        }
+        let text = self.reply_text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.reply_spoken = true;
+        let voice = if self.config.locale == crate::i18n::Locale::PtBr {
+            "pt-br"
+        } else {
+            "en"
+        };
+        let spawned = std::process::Command::new("espeak-ng")
+            .args(["-v", voice, "-s", "165", "--", &text])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        if spawned.is_err() {
+            let _ = std::process::Command::new("spd-say")
+                .args(["-l", voice, "--", &text])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
+    }
+
     pub(super) async fn command(
         &mut self,
         origin: CommandOrigin,
@@ -745,6 +803,7 @@ impl Owner {
         }
         self.begin_turn();
         self.command_origin = Some(origin);
+        self.arm_local_turn();
         self.command_acted = false;
         let reply = match reply {
             Some(CommandReply::Accepted(tx)) => Some(tx),
@@ -787,6 +846,7 @@ impl Owner {
     }
 
     pub(super) fn prepare_brain(&mut self, input: BrainInput, reply: Option<Reply<()>>) {
+        self.arm_local_turn();
         self.hud_command = match &input {
             BrainInput::Text(text) => Some(Arc::from(text.as_str())),
             _ => None,
@@ -1212,6 +1272,7 @@ impl Owner {
                 self.start_playback();
             }
             BrainEvent::Finished => {
+                self.speak_reply();
                 let brain = self.dialogue.as_mut().unwrap();
                 if brain.dormant && brain.eof {
                     self.dialogue = None;
@@ -1292,6 +1353,17 @@ impl Owner {
                 }
             }
             BrainEvent::TextDelta(text) => {
+                self.reply_text.push_str(&text);
+                let shown: String = self
+                    .reply_text
+                    .chars()
+                    .rev()
+                    .take(160)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                self.feedback().send(HudCueKind::Reply(shown));
                 let _ = self.events.send(SessionEvent::Text(text));
             }
         }
@@ -1444,26 +1516,28 @@ impl Owner {
         }
     }
 
-/// Feed a transcript to the wake gate. Returns the command text to use, or
-/// `None` when the transcript is background speech or only a hello/bye phrase.
-/// Partials never change the gate state; only committed finals do.
-fn hear(&mut self, text: &str, committed: bool) -> Option<String> {
-    if !self.config.wake_enabled {
-        return Some(text.to_string());
+    /// Feed a transcript to the wake gate. Returns the command text to use, or
+    /// `None` when the transcript is background speech or only a hello/bye phrase.
+    /// Partials never change the gate state; only committed finals do.
+    fn hear(&mut self, text: &str, committed: bool) -> Option<String> {
+        if !self.config.wake_enabled {
+            return Some(text.to_string());
+        }
+        if !committed {
+            // Partials are display only: they never change the gate state.
+            return Some(
+                super::wake::strip(&self.config.wake_words, text)
+                    .unwrap_or(text)
+                    .to_string(),
+            );
+        }
+        match self.wake.hear(text) {
+            super::wake::Heard::Command(command) => Some(command),
+            super::wake::Heard::Woke | super::wake::Heard::Slept | super::wake::Heard::Ignored => {
+                None
+            }
+        }
     }
-    if !committed {
-        // Partials are display only: they never change the gate state.
-        return Some(
-            super::wake::strip(&self.config.wake_words, text)
-                .unwrap_or(text)
-                .to_string(),
-        );
-    }
-    match self.wake.hear(text) {
-        super::wake::Heard::Command(command) => Some(command),
-        super::wake::Heard::Woke | super::wake::Heard::Slept | super::wake::Heard::Ignored => None,
-    }
-}
 
     pub(super) fn partial(&mut self, text: String) {
         if self.status.state != Listening || (text.is_empty() && !self.has_partial) {

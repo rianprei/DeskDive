@@ -2632,6 +2632,7 @@ fn fixed_endpoint_defaults_match_catalog_and_pricing() {
         api_key_env: Some("CARGO_PKG_NAME".into()),
         thinking: None,
         transcription_language: None,
+        transcription_prompt: None,
         reasoning_effort: None,
         cache: None,
         voice: None,

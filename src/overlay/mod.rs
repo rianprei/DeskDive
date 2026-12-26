@@ -263,11 +263,20 @@ pub struct HudCue {
 #[derive(Clone, Debug)]
 pub enum HudCueKind {
     Partial(String),
+    /// Brain reply text to show on the pill (accumulated, tail-truncated).
+    Reply(String),
     Phase(HudPhase),
-    Pointer { at: (i32, i32) },
+    Pointer {
+        at: (i32, i32),
+    },
     Target(HudTarget),
-    Drag { from: (i32, i32), to: (i32, i32) },
-    Click { at: (i32, i32) },
+    Drag {
+        from: (i32, i32),
+        to: (i32, i32),
+    },
+    Click {
+        at: (i32, i32),
+    },
     Shortcut(String),
     ActionFinished,
 }

@@ -66,6 +66,7 @@ pub(super) struct Transcriber {
     transport: Transport,
     model: String,
     language: Option<String>,
+    prompt: Option<String>,
     streaming: Arc<AtomicBool>,
 }
 
@@ -88,6 +89,7 @@ impl Transcriber {
             .ok_or_else(|| ModelError::Config("Transcription requires a model".into()))?;
         Ok(Self {
             language: profile.transcription_hint()?.map(str::to_owned),
+            prompt: profile.transcription_prompt.clone(),
             billing,
             local: url::Url::parse(endpoint)
                 .ok()
@@ -123,6 +125,7 @@ impl Transcriber {
                     &boundary,
                     &self.model,
                     self.language.as_deref(),
+                    self.prompt.as_deref(),
                     pcm,
                     stream,
                 ));
@@ -464,6 +467,7 @@ fn multipart(
     boundary: &str,
     model: &str,
     language: Option<&str>,
+    prompt: Option<&str>,
     pcm: &[i16],
     stream: bool,
 ) -> Vec<u8> {
@@ -484,6 +488,12 @@ fn multipart(
         push_field(&mut bytes, "language");
         bytes.extend_from_slice(b"\r\n\r\n");
         bytes.extend_from_slice(code.as_bytes());
+        bytes.extend_from_slice(b"\r\n");
+    }
+    if let Some(prompt) = prompt {
+        push_field(&mut bytes, "prompt");
+        bytes.extend_from_slice(b"\r\n\r\n");
+        bytes.extend_from_slice(prompt.as_bytes());
         bytes.extend_from_slice(b"\r\n");
     }
     if stream {

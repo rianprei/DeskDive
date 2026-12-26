@@ -662,7 +662,8 @@ impl<S: Surfaces> Hud<S> {
         self.retired = false;
         self.accept_pending(context.generation_id);
         if reset || self.scene.as_ref().is_none_or(|old| old.pill != scene.pill) {
-            self.animation = Animation::default();
+            // The reply stays on the pill across a pause; the next turn clears it.
+            self.animation.reset_keep_reply();
             if matches!(scene.pill, PillState::Running | PillState::Listening) {
                 self.chrome.motion.done = None;
             }
@@ -1081,7 +1082,10 @@ impl<S: Surfaces> Hud<S> {
         for cue in pending {
             repaint |= matches!(
                 cue.kind,
-                HudCueKind::Partial(_) | HudCueKind::Phase(_) | HudCueKind::ActionFinished
+                HudCueKind::Partial(_)
+                    | HudCueKind::Reply(_)
+                    | HudCueKind::Phase(_)
+                    | HudCueKind::ActionFinished
             );
             self.animation.accept(
                 &scene.pill,
@@ -1275,8 +1279,10 @@ impl<S: Surfaces> Hud<S> {
                     draft = format!("{}{}", self.command, self.marked);
                     draft.as_str()
                 }
-                PillState::Listening => &self.animation.partial,
-                _ => "",
+                PillState::Listening if !self.animation.partial.is_empty() => {
+                    &self.animation.partial
+                }
+                _ => &self.animation.reply,
             };
             self.pill = Some(
                 self.renderer
