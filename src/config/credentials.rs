@@ -38,6 +38,12 @@ pub trait CredentialsStore: Send + Sync {
         &self,
         provider: &ProviderConfig,
     ) -> Result<(Option<SecretValue>, SecretSource), ModelError>;
+    /// Path of the backing env file, when the store has one. Lets callers that
+    /// hold only \`&dyn CredentialsStore\` persist rotated credentials later.
+    fn env_file_path(&self) -> Option<PathBuf> {
+        None
+    }
+
     fn store(&self, name: &str, value: &SecretValue) -> Result<(), ModelError>;
     fn remove(&self, name: &str) -> Result<(), ModelError>;
 }
@@ -242,6 +248,11 @@ impl EnvFileStore {
 }
 
 impl CredentialsStore for EnvFileStore {
+    fn env_file_path(&self) -> Option<PathBuf> {
+        Some(self.path.clone())
+    }
+
+
     fn resolve(
         &self,
         provider: &ProviderConfig,

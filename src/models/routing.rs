@@ -353,6 +353,8 @@ struct Selected {
     gateway: Option<Arc<aggregate::Gateway>>,
     billing: Billing,
     vision: brain::Vision,
+    /// Where a rotated Codex refresh token is written back: (env file, name).
+    codex_persist: Option<(std::path::PathBuf, String)>,
 }
 
 impl Selected {
@@ -363,6 +365,7 @@ impl Selected {
             gateway: None,
             billing: Billing::default(),
             vision: brain::Vision::default(),
+            codex_persist: None,
         }
     }
 
@@ -416,6 +419,7 @@ pub fn build_models(config: &RoutingConfig) -> Result<ModelBundle, ModelError> {
                 gateway,
                 billing: Billing::default(),
                 vision: brain::Vision::default(),
+                codex_persist: None,
             },
         );
     }
@@ -513,6 +517,9 @@ impl super::RoutePlan {
                 gateway,
                 billing,
                 vision,
+                codex_persist: store.env_file_path().and_then(|path| {
+                    provider.credential_name.clone().map(|name| (path, name))
+                }),
             })
         };
 
@@ -691,10 +698,33 @@ fn assemble_bundle(
                 ModelError::Config("openai-codex requires a stored credential".into())
             })?;
             let creds = crate::models::codex_auth::CodexCredentials::from_json(blob)?;
-            // Rotation persistence is deferred: the manager keeps the rotated
-            // refresh token in memory for the session. Cross-restart persistence
-            // needs the store at this layer; tracked as a follow-up.
-            let manager = crate::models::codex_auth::CodexTokenManager::new(creds, |_| {});
+            // The refresh token rotates on every refresh and the old one
+            // stops working, so a rotation must be written back or the next
+            // start fails with 401. The store is borrowed here, so the
+            // closure captures its file path (owned) instead.
+            let persist = brain_route.codex_persist.clone();
+            let client_id = creds.client_id.clone();
+            let manager = crate::models::codex_auth::CodexTokenManager::new(
+                creds,
+                move |tokens| {
+                    let Some((path, name)) = &persist else { return };
+                    let blob = serde_json::json!({
+                        "client_id": client_id,
+                        "refresh_token": tokens.refresh_token,
+                        "access_token": tokens.access_token,
+                        "expires_at": tokens.expires_at,
+                    })
+                    .to_string();
+                    let file_store = crate::config::EnvFileStore::new(path.clone());
+                    if let Err(err) = crate::config::CredentialsStore::store(
+                        &file_store,
+                        name,
+                        &crate::config::SecretValue::new(blob),
+                    ) {
+                        tracing::warn!("Codex token rotation not persisted: {err}");
+                    }
+                },
+            );
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 let m = manager.clone();
                 handle.spawn(async move {
