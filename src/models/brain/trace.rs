@@ -93,7 +93,10 @@ impl Trace {
         // payloads never cross this boundary.
         match input {
             BrainInput::ToolResult { command_id: id, .. } => {
-                self.write(format_args!("event=tool_result command_id={}", command_id(id)));
+                self.write(format_args!(
+                    "event=tool_result command_id={}",
+                    command_id(id)
+                ));
             }
             BrainInput::Text(_) => self.write(format_args!("event=input_text")),
             BrainInput::Audio(_) => self.write(format_args!("event=input_audio")),
@@ -126,7 +129,10 @@ impl Trace {
                 ));
             }
             BrainEvent::ToolWithdrawn { command_id: id, .. } => {
-                self.write(format_args!("event=withdrawn command_id={}", command_id(id)));
+                self.write(format_args!(
+                    "event=withdrawn command_id={}",
+                    command_id(id)
+                ));
             }
             BrainEvent::TextDelta(_) => self.write(format_args!("event=text_delta")),
             BrainEvent::Audio(samples) => {
