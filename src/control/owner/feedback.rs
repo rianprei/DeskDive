@@ -34,6 +34,18 @@ impl Owner {
 }
 
 impl Feedback {
+    /// For waiter threads ending speech after the turn token was cancelled:
+    /// the overlay still drops retired generations, but Speaking(false)
+    /// must not be lost to the token check in `send`.
+    pub(super) fn send_unchecked(&self, kind: HudCueKind) {
+        self.overlay.feedback(HudCue {
+            generation_id: self.generation_id,
+            seq: self.seq.fetch_add(1, Ordering::Relaxed) + 1,
+            at: Instant::now(),
+            kind,
+        });
+    }
+
     pub(super) fn send(&self, kind: HudCueKind) {
         // The owner may still be draining a cancelled job before presenting
         // the next generation. Do not add feedback to the retiring HUD.

@@ -42,6 +42,7 @@ struct State {
     options: HudOptions,
     chrome: Chrome,
     live: bool,
+    animation: Animation,
 }
 
 /// No display is needed. Pixel rendering is opt-in so control tests do not
@@ -79,6 +80,10 @@ impl FakeOverlay {
         overlay
     }
 
+    pub fn hud_state(&self) -> crate::overlay::HudState {
+        self.state.lock().unwrap().animation.hud.state()
+    }
+
     pub fn scene(&self) -> Option<Scene> {
         self.state.lock().unwrap().scene.clone()
     }
@@ -99,6 +104,20 @@ impl FakeOverlay {
         if !Chrome::allows_panel(&scene.pill, &context.presentation) {
             state.chrome.close();
             state.chrome.motion.done = None;
+        }
+        let settle = state.scene.as_ref().is_some_and(|old| {
+            old.pill == PillState::Running
+                && matches!(scene.pill, PillState::Listening | PillState::Ready)
+        });
+        if state
+            .scene
+            .as_ref()
+            .is_none_or(|old| old.pill != scene.pill)
+        {
+            state
+                .animation
+                .hud
+                .note_pill_transition(&scene.pill, false, !settle);
         }
         state.scene = Some(scene);
         state.presentation = context.presentation;
@@ -193,35 +212,57 @@ impl FakeOverlay {
             scene: Some(scene),
             presentation,
             live,
+            animation,
             ..
         } = &mut *state
         else {
             return Ok(None);
         };
+        let effective = animation.hud.effective_pill(&scene.pill);
         let mut renderer = Renderer::new();
         chrome.loaded();
+        let mut layout_scene = scene.clone();
+        layout_scene.pill = effective.clone();
         let mut layout = PillLayout::live_with_fonts(
-            scene,
+            &layout_scene,
             scene.bounds,
             options.clone(),
             presentation,
             &mut renderer.fonts,
         );
-        chrome.configure(&scene.pill, presentation, *live, options, &mut layout);
+        chrome.configure(&effective, presentation, *live, options, &mut layout);
         let canvas = renderer.annotations(scene, scene.bounds, presentation, layout.scale)?;
         layout.muted = chrome.model.settings.muted;
         let pill = if chrome.compact {
             chrome.draw(
                 &mut layout,
                 options,
-                &scene.pill,
-                &Animation::default(),
+                &effective,
+                animation,
                 Instant::now(),
                 &mut renderer.fonts,
             )?
         } else {
             chrome.ensure_panel_view(&layout, options, &scene.pill, &mut renderer.fonts)?;
-            renderer.pill(&scene.pill, &layout, "", None)?
+            let history;
+            let text = match &effective {
+                PillState::Error(_) => "",
+                PillState::Listening if !animation.partial.is_empty() => &animation.partial,
+                _ if animation.reply.trim().is_empty()
+                    && matches!(
+                        scene.pill,
+                        PillState::Ready | PillState::Working | PillState::Paused
+                    ) =>
+                {
+                    history = animation
+                        .hud
+                        .last_history_line(options.locale)
+                        .unwrap_or_default();
+                    history.as_str()
+                }
+                _ => &animation.reply,
+            };
+            renderer.pill(&effective, &layout, text, animation.phase())?
         };
         Ok(Some(RenderedScene {
             canvas,
@@ -232,6 +273,14 @@ impl FakeOverlay {
 }
 
 impl Overlay for FakeOverlay {
+    fn feedback(&self, cue: HudCue) {
+        let mut state = self.state.lock().unwrap();
+        let pill = state
+            .scene
+            .as_ref()
+            .map_or(PillState::Ready, |scene| scene.pill.clone());
+        state.animation.accept(&pill, cue, true);
+    }
     fn set_locale(&self, v: crate::i18n::Locale) {
         let mut s = self.state.lock().unwrap();
         s.options.locale = v;

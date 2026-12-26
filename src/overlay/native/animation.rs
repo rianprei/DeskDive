@@ -1,4 +1,5 @@
 use super::*;
+use crate::overlay::hud_state::{HudEvent, HudMachine};
 use crate::telemetry::history::{HistoryDescriptor, HistorySteps};
 use std::collections::VecDeque;
 
@@ -207,6 +208,8 @@ pub(in crate::overlay) struct Cues {
 pub(in crate::overlay) struct Animation {
     pub partial: String,
     pub reply: String,
+    /// Listening/Thinking/Speaking/Error machine plus pill history.
+    pub hud: HudMachine,
     phase: Option<(HudPhase, Instant)>,
     target: Option<(HudTarget, Instant)>,
     finished: Option<Instant>,
@@ -216,7 +219,38 @@ pub(in crate::overlay) struct Animation {
 }
 
 impl Animation {
-    pub(super) fn accept(&mut self, state: &PillState, cue: HudCue, partial_canvas: bool) {
+    pub(in crate::overlay) fn accept(
+        &mut self,
+        state: &PillState,
+        cue: HudCue,
+        partial_canvas: bool,
+    ) {
+        // HUD overlay cues are state-independent: an error lands over
+        // Paused/Ready and speaking starts while Paused, so neither may be
+        // gated on Running/Listening below.
+        match &cue.kind {
+            HudCueKind::Speaking(speaking) => {
+                self.hud.apply(if *speaking {
+                    HudEvent::SpeakingStarted
+                } else {
+                    HudEvent::SpeakingStopped
+                });
+                return;
+            }
+            HudCueKind::Error(kind) => {
+                self.hud.apply(HudEvent::Failed(*kind));
+                return;
+            }
+            HudCueKind::Heard(text) => {
+                self.hud.apply(HudEvent::Heard(text.clone()));
+                return;
+            }
+            HudCueKind::Replied(text) => {
+                self.hud.apply(HudEvent::Replied(text.clone()));
+                return;
+            }
+            _ => {}
+        }
         if let HudCueKind::Reply(text) = &cue.kind {
             self.reply = text.clone();
             return;
@@ -231,8 +265,17 @@ impl Animation {
             return;
         }
         match cue.kind {
-            HudCueKind::Partial(_) | HudCueKind::Reply(_) | HudCueKind::Pointer { .. } => {}
+            HudCueKind::Partial(_)
+            | HudCueKind::Reply(_)
+            | HudCueKind::Pointer { .. }
+            | HudCueKind::Speaking(_)
+            | HudCueKind::Error(_)
+            | HudCueKind::Heard(_)
+            | HudCueKind::Replied(_) => {}
             HudCueKind::Phase(p) => {
+                if p == HudPhase::Thinking {
+                    self.hud.note_pill(state, true);
+                }
                 self.phase = Some((p, cue.at));
                 if p != HudPhase::Dragging {
                     self.drag = None;
@@ -265,8 +308,18 @@ impl Animation {
     }
 
     pub(super) fn reset_keep_reply(&mut self) {
+        // History and a sticky Error/Speaking overlay survive a scene or
+        // generation change; note_pill on the next present decides recovery.
         *self = Self {
             reply: std::mem::take(&mut self.reply),
+            hud: std::mem::take(&mut self.hud),
+            ..Self::default()
+        };
+    }
+
+    pub(super) fn reset_keep_hud(&mut self) {
+        *self = Self {
+            hud: std::mem::take(&mut self.hud),
             ..Self::default()
         };
     }
@@ -276,11 +329,12 @@ impl Animation {
             click: self.click,
             shortcut: self.shortcut.take(),
             reply: std::mem::take(&mut self.reply),
+            hud: std::mem::take(&mut self.hud),
             ..Self::default()
         };
     }
 
-    pub(super) fn phase(&self) -> Option<HudPhase> {
+    pub(in crate::overlay) fn phase(&self) -> Option<HudPhase> {
         self.phase.map(|(phase, _)| phase)
     }
 

@@ -605,7 +605,11 @@ impl Microphone {
 /// pipeline inteiro, gate de barge-in/anti-eco. Wake words da mesma fonte
 /// do gate atual (config.wake_words), + saudações pt; sem wake configurado,
 /// o nome do produto ainda interrompe a fala.
-pub(super) fn new_tts_gate(wake_words: &[String], pt_br: Arc<AtomicBool>) -> BargeInGate {
+pub(super) fn new_tts_gate(
+    wake_words: &[String],
+    pt_br: Arc<AtomicBool>,
+    on_speaking_change: crate::tts_barge::SpeakingChange,
+) -> BargeInGate {
     let mut words: Vec<String> = Vec::new();
     for word in wake_words.iter().filter(|w| !w.trim().is_empty()) {
         words.push(word.clone());
@@ -616,7 +620,10 @@ pub(super) fn new_tts_gate(wake_words: &[String], pt_br: Arc<AtomicBool>) -> Bar
     if words.is_empty() {
         words.push("deskdive".into());
     }
-    BargeInGate::new(SpeechQueue::spawn(tts_builder(pt_br)), words)
+    BargeInGate::new(
+        SpeechQueue::spawn_with_callback(tts_builder(pt_br), on_speaking_change),
+        words,
+    )
 }
 
 fn in_path(program: &str) -> bool {
@@ -947,6 +954,10 @@ impl Owner {
             BrainInput::Text(text) => Some(Arc::from(text.as_str())),
             _ => None,
         };
+        if let BrainInput::Text(text) = &input {
+            // Short pill history; redaction happens in the HUD machine.
+            self.feedback().send(HudCueKind::Heard(text.clone()));
+        }
         let mut work = self.work();
         let request = self.config.capture.clone();
         let scene = self.scene();
@@ -1056,6 +1067,7 @@ impl Owner {
     async fn stop_playback(&mut self) {
         self.audio_queue.clear();
         self.clear_playback();
+        self.set_speaking(false);
         if let Some(audio) = &self.audio
             && let Err(error) = audio.flush_playback().await
         {
@@ -1145,6 +1157,14 @@ impl Owner {
         mut reply: Destination,
         mut result: Result<ResultMsg, ControlError>,
     ) {
+        if matches!(
+            &result,
+            Ok(ResultMsg::Failed(_)
+                | ResultMsg::Block(crate::control::BlockOutcome::Aborted { .. }))
+        ) || (matches!(&result, Ok(ResultMsg::Nack { .. })) && self.pending.is_none())
+        {
+            self.hud_error(HudErrorKind::Action);
+        }
         if let Some(lease) = reply.grant.take() {
             self.authority.release(lease.id);
         }
@@ -1225,6 +1245,7 @@ impl Owner {
         } else {
             self.pause_with_error(error).await;
         }
+        self.hud_error(HudErrorKind::Brain);
     }
 
     pub(super) async fn brain_event(&mut self, step: Result<BrainStep, String>) {
@@ -1378,6 +1399,10 @@ impl Owner {
                 self.start_playback();
             }
             BrainEvent::Finished => {
+                if !self.reply_text.trim().is_empty() {
+                    self.feedback()
+                        .send(HudCueKind::Replied(self.reply_text.clone()));
+                }
                 self.speak_reply();
                 let brain = self.dialogue.as_mut().unwrap();
                 if brain.dormant && brain.eof {
@@ -1477,6 +1502,9 @@ impl Owner {
     }
 
     pub(super) fn start_playback(&mut self) {
+        if self.playback.is_none() && !self.audio_queue.is_empty() {
+            self.set_speaking(true);
+        }
         if self.playback.is_none()
             && let Some((turn_id, pcm)) = self.audio_queue.pop_front()
             && let Some(audio) = self.audio.clone()
@@ -1960,6 +1988,7 @@ impl Owner {
             }
             None | Some(Err(_)) => {
                 self.partial(String::new());
+                let failed = matches!(event, Some(Err(_)));
                 if let Some(Err(error)) = event {
                     tracing::warn!("Voice input stopped. {error}");
                 }
@@ -1967,6 +1996,9 @@ impl Owner {
                 if self.status.state == Listening {
                     self.status.state = Ready;
                     let _ = self.present().await;
+                }
+                if failed {
+                    self.hud_error(HudErrorKind::Speech);
                 }
                 return;
             }

@@ -294,7 +294,8 @@ impl Chrome {
         model.session_state.get_or_insert(match pill {
             PillState::Ready | PillState::Working => SessionState::Ready,
             PillState::Listening => SessionState::Listening,
-            PillState::Running => SessionState::Running,
+            PillState::Running | PillState::Speaking => SessionState::Running,
+            PillState::Error(_) => SessionState::Paused,
             PillState::Paused => SessionState::Paused,
             PillState::Reviewing(_) => SessionState::Reviewing,
             PillState::Editing => SessionState::Editing,

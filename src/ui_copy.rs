@@ -1,6 +1,8 @@
 pub const STATUS_READY: &str = "Ready";
 pub const STATUS_LISTENING: &str = "Listening";
 pub const STATUS_RUNNING: &str = "Running";
+pub const STATUS_SPEAKING: &str = "Speaking";
+pub const STATUS_ERROR: &str = "Error";
 pub const STATUS_WORKING: &str = "Working";
 pub const STATUS_PAUSED: &str = "Paused (you have control)";
 pub const STATUS_EDITING: &str = "Type a command...";

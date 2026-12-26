@@ -269,6 +269,7 @@ impl Owner {
     pub(super) fn clear_playback(&mut self) {
         self.playback = None;
         self.playing_turn = None;
+        self.set_speaking(false);
     }
 
     pub(super) fn cancel_work(&mut self) {
@@ -291,6 +292,8 @@ impl Owner {
         self.instant_turn = false;
         self.takeover_until = None;
         self.status.generation_id += 1;
+        self.hud_generation
+            .store(self.status.generation_id, Ordering::Release);
     }
 
     pub(super) fn retire_generation(&mut self) {
@@ -301,6 +304,23 @@ impl Owner {
 
     pub(super) fn report_error(&self, error: impl std::fmt::Display) {
         let _ = self.events.send(SessionEvent::Error(error.to_string()));
+    }
+
+    /// Show one of the three HUD errors. Call after any interrupt/present so
+    /// the cue carries the new generation and is not dropped as retired.
+    pub(super) fn hud_error(&self, kind: HudErrorKind) {
+        self.feedback().send(HudCueKind::Error(kind));
+    }
+
+    /// Write the single speaking flag and mirror it to the HUD on change.
+    pub(super) fn set_speaking(&self, speaking: bool) {
+        // Brain-audio writer: never clears the TTS queue's speaking truth
+        // while a sentence is playing or queued.
+        let effective =
+            speaking || self.tts_gate.queue.is_speaking() || self.tts_gate.queue.has_pending();
+        if self.speaking_flag.set(effective) {
+            self.feedback().send(HudCueKind::Speaking(effective));
+        }
     }
 
     pub(super) async fn pause_with_error(&mut self, error: impl std::fmt::Display) {

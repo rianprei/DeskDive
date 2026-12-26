@@ -9,6 +9,7 @@ use crate::desktop::{NormPoint, Rect};
 
 pub mod companion;
 mod fake;
+pub mod hud_state;
 mod layout;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -23,6 +24,7 @@ mod win32;
 mod x11;
 
 pub use fake::{FakeOverlay, NoopOverlay};
+pub use hud_state::{HudErrorKind, HudEvent, HudMachine, HudState, SpeakingFlag, SpeakingSource};
 pub use layout::{DEFAULT_TOP_OFFSET, PillLayout};
 #[cfg(target_os = "macos")]
 pub use macos::run_with_appkit;
@@ -279,6 +281,15 @@ pub enum HudCueKind {
     },
     Shortcut(String),
     ActionFinished,
+    /// Speaking overlay on/off. Carries the single speaking source's value
+    /// (owner flag now, TTS queue `is_speaking()` when it lands).
+    Speaking(bool),
+    /// One of the three real failure paths; sticky until a new turn.
+    Error(HudErrorKind),
+    /// Committed user command for the short pill history (redacted there).
+    Heard(String),
+    /// Finished brain reply for the short pill history (redacted there).
+    Replied(String),
 }
 
 // The renderer owns trust and labels. OS surfaces only receive committed pixels.
@@ -685,6 +696,10 @@ pub enum PillState {
     Working,
     Listening,
     Running,
+    /// Reply is being spoken (brain audio or local TTS).
+    Speaking,
+    /// Brain/STT/action failure, with its localized pill message.
+    Error(HudErrorKind),
     Paused,
     Editing,
     Reviewing(ReviewPrompt),

@@ -664,6 +664,14 @@ impl<S: Surfaces> Hud<S> {
         if reset || self.scene.as_ref().is_none_or(|old| old.pill != scene.pill) {
             // The reply stays on the pill across a pause; the next turn clears it.
             self.animation.reset_keep_reply();
+            let settle = !reset
+                && self.scene.as_ref().is_some_and(|old| {
+                    old.pill == PillState::Running
+                        && matches!(scene.pill, PillState::Listening | PillState::Ready)
+                });
+            self.animation
+                .hud
+                .note_pill_transition(&scene.pill, false, !settle);
             if matches!(scene.pill, PillState::Running | PillState::Listening) {
                 self.chrome.motion.done = None;
             }
@@ -871,6 +879,9 @@ impl<S: Surfaces> Hud<S> {
                 self.replay = None;
                 self.accept_pending(self.context.generation_id);
                 self.animation.finish_turn();
+                self.animation
+                    .hud
+                    .note_pill_transition(&scene.pill, false, false);
                 self.shared
                     .feedback
                     .lock()
@@ -1086,6 +1097,10 @@ impl<S: Surfaces> Hud<S> {
                     | HudCueKind::Reply(_)
                     | HudCueKind::Phase(_)
                     | HudCueKind::ActionFinished
+                    | HudCueKind::Speaking(_)
+                    | HudCueKind::Error(_)
+                    | HudCueKind::Heard(_)
+                    | HudCueKind::Replied(_)
             );
             self.animation.accept(
                 &scene.pill,
@@ -1146,7 +1161,11 @@ impl<S: Surfaces> Hud<S> {
 
     fn present(&mut self, scene: Scene, authoritative: bool) -> ResultOf<()> {
         let workspace = self.windows.workspace()?;
-        let mut layout = self.layout(&scene)?;
+        // Layout follows the effective pill so an Error overlay gets the
+        // width its message needs; the session pill stays in the scene.
+        let mut layout_scene = scene.clone();
+        layout_scene.pill = self.animation.hud.effective_pill(&scene.pill);
+        let mut layout = self.layout(&layout_scene)?;
         if self.canvas_presentation == self.context.presentation
             && let Some(previous) = self.layout.as_ref().and_then(|l| l.card.as_ref())
             && let Some(card) = &mut layout.card
@@ -1223,7 +1242,7 @@ impl<S: Surfaces> Hud<S> {
         self.retired = true;
         self.shared.feedback.lock().unwrap().drain(minimum);
         self.shared.trail.lock().unwrap().reset(None);
-        self.animation = Animation::default();
+        self.animation.reset_keep_hud();
         self.context.command = None;
         self.context.presentation = HudPresentation::None;
         true
@@ -1253,11 +1272,12 @@ impl<S: Surfaces> Hud<S> {
         }
         let full = full || clear_preview;
         let compact = self.chrome.compact;
+        let effective = self.animation.hud.effective_pill(state);
         if compact && repaint {
             self.pill = Some(self.chrome.draw(
                 self.layout.as_mut().unwrap(),
                 &self.options,
-                state,
+                &effective,
                 &self.animation,
                 now,
                 &mut self.renderer.fonts,
@@ -1273,7 +1293,11 @@ impl<S: Surfaces> Hud<S> {
                 &mut self.renderer.fonts,
             )?;
             let draft;
-            let text = match state {
+            let history;
+            let text = match &effective {
+                // The localized error message is the label; reply text must
+                // not cover it.
+                PillState::Error(_) => "",
                 PillState::Editing if self.marked.is_empty() => self.command.as_str(),
                 PillState::Editing => {
                     draft = format!("{}{}", self.command, self.marked);
@@ -1282,12 +1306,26 @@ impl<S: Surfaces> Hud<S> {
                 PillState::Listening if !self.animation.partial.is_empty() => {
                     &self.animation.partial
                 }
+                _ if self.animation.reply.trim().is_empty()
+                    && matches!(
+                        state,
+                        PillState::Ready | PillState::Working | PillState::Paused
+                    ) =>
+                {
+                    history = self
+                        .animation
+                        .hud
+                        .last_history_line(self.options.locale)
+                        .unwrap_or_default();
+                    history.as_str()
+                }
                 _ => &self.animation.reply,
             };
-            self.pill = Some(
-                self.renderer
-                    .pill(state, layout, text, self.animation.phase())?,
-            );
+            self.pill =
+                Some(
+                    self.renderer
+                        .pill(&effective, layout, text, self.animation.phase())?,
+                );
             self.editor_caret = self.renderer.caret;
         }
         let partial = self.windows.supports_partial_canvas_updates();
@@ -1898,7 +1936,14 @@ impl<S: Surfaces> Hud<S> {
             if tick {
                 self.next_frame = now + FRAME;
             }
+            let hud_before = self.animation.hud.state();
             let changed = self.accept_pending(self.context.generation_id);
+            if self.animation.hud.state() != hud_before
+                && let Some(scene) = self.scene.clone()
+            {
+                // Speaking/Error overlay changed: relayout for its width.
+                return self.present(scene, false);
+            }
             if changed
                 && self.chrome.compact
                 && matches!(state, PillState::Running | PillState::Listening)

@@ -160,7 +160,12 @@ impl Owner {
         if self.status.review_id != Some(id) {
             return Err(ControlError::InvalidRequest("No matching review".into()));
         }
-        self.interrupt(Paused).await
+        let result = self.interrupt(Paused).await;
+        if result.is_ok() {
+            // User denied the reviewed action: visible HUD error, not silence.
+            self.hud_error(HudErrorKind::Action);
+        }
+        result
     }
 
     pub(super) fn finish_review(

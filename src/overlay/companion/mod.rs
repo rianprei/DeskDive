@@ -311,6 +311,8 @@ pub(super) fn expression(
     use CompanionState::*;
     match pill {
         P::Reviewing(_) => Confirm,
+        P::Speaking => Listening,
+        P::Error(_) => Idle,
         P::Listening if speech_active => Listening,
         P::Ready | P::Listening | P::Running if done.is_some_and(|at| now < at + CELEBRATE) => Done,
         P::Running if done.is_some() => Idle,

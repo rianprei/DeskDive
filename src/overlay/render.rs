@@ -897,6 +897,66 @@ impl Renderer {
                     }
                     StatusListening
                 }
+                PillState::Speaking => {
+                    // Speaker cone plus two sound arcs.
+                    segment(
+                        &mut p,
+                        (x - 6. * s, y - 2. * s),
+                        (x - 2. * s, y - 2. * s),
+                        INK,
+                        2.4,
+                    );
+                    segment(
+                        &mut p,
+                        (x - 2. * s, y - 2. * s),
+                        (x + 2. * s, y - 6. * s),
+                        INK,
+                        2.4,
+                    );
+                    segment(
+                        &mut p,
+                        (x + 2. * s, y - 6. * s),
+                        (x + 2. * s, y + 6. * s),
+                        INK,
+                        2.4,
+                    );
+                    segment(
+                        &mut p,
+                        (x + 2. * s, y + 6. * s),
+                        (x - 2. * s, y + 2. * s),
+                        INK,
+                        2.4,
+                    );
+                    segment(
+                        &mut p,
+                        (x - 2. * s, y + 2. * s),
+                        (x - 6. * s, y + 2. * s),
+                        INK,
+                        2.4,
+                    );
+                    segment(
+                        &mut p,
+                        (x + 5. * s, y - 3. * s),
+                        (x + 7. * s, y),
+                        ACCENT,
+                        2.,
+                    );
+                    segment(
+                        &mut p,
+                        (x + 7. * s, y),
+                        (x + 5. * s, y + 3. * s),
+                        ACCENT,
+                        2.,
+                    );
+                    StatusSpeaking
+                }
+                PillState::Error(kind) => {
+                    let path = PathBuilder::from_circle(x, y, 6. * s).unwrap();
+                    stroke(&mut p, &path, AMBER, 1.8 * s);
+                    segment(&mut p, (x, y - 3.5 * s), (x, y + 1. * s), AMBER, 2.2);
+                    segment(&mut p, (x, y + 3.5 * s), (x, y + 3.7 * s), AMBER, 2.2);
+                    kind.msg_key()
+                }
                 PillState::Paused => {
                     for dx in [-3., 3.] {
                         segment(
@@ -1574,5 +1634,55 @@ mod tests {
         assert!(typed.x <= editor.x + editor.width as i32);
         assert!(typed.y >= editor.y);
         assert!(typed.y + typed.height as i32 <= editor.y + editor.height as i32);
+    }
+
+    #[test]
+    fn speaking_and_error_pills_render_pt_br_offscreen() {
+        use crate::i18n::Locale;
+        let mut renderer = Renderer::new();
+        let host = Rect {
+            x: 0,
+            y: 0,
+            width: 800,
+            height: 600,
+        };
+        let mut pills = Vec::new();
+        for pill in [
+            PillState::Speaking,
+            PillState::Error(HudErrorKind::Brain),
+            PillState::Error(HudErrorKind::Speech),
+            PillState::Error(HudErrorKind::Action),
+        ] {
+            let scene = Scene {
+                revision: 1,
+                bounds: host,
+                shapes: vec![],
+                pill: pill.clone(),
+            };
+            let layout = PillLayout::live_with_fonts(
+                &scene,
+                host,
+                HudOptions {
+                    locale: Locale::PtBr,
+                    ..Default::default()
+                },
+                &HudPresentation::None,
+                &mut renderer.fonts,
+            );
+            // Layout reserves room for the longest HUD label, so the pt-BR
+            // error message fits the status area on one pill.
+            if matches!(pill, PillState::Error(_)) {
+                assert!(layout.status.width >= 150, "{pill:?} {layout:?}");
+            }
+            assert!(layout.stop.is_some(), "{pill:?} keeps Stop");
+            let pixmap = renderer.pill(&pill, &layout, "", None).unwrap();
+            assert_eq!(pixmap.width(), layout.bounds.width);
+            assert_eq!(pixmap.height(), layout.bounds.height);
+            pills.push(pixmap.data().to_vec());
+        }
+        // Speaking and each error render visibly different pills.
+        for pair in pills.windows(2) {
+            assert_ne!(pair[0], pair[1]);
+        }
     }
 }

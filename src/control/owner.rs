@@ -10,7 +10,10 @@ use uuid::Uuid;
 
 use crate::desktop::{InputEvent, InputKind, InputSource};
 use crate::models::{BrainEvent, BrainInput, BudgetGuard, Ctx, Output, Pcm, SpeechEvent};
-use crate::overlay::{HudContext, HudCue, HudCueKind, HudPhase, OverlayEvent, PillState, Scene};
+use crate::overlay::{
+    HudContext, HudCue, HudCueKind, HudErrorKind, HudPhase, OverlayEvent, PillState, Scene,
+    SpeakingFlag,
+};
 
 use super::{work::Work, *};
 use SessionState::*;
@@ -146,6 +149,8 @@ pub(super) struct Owner {
     active_command: Option<ToolCall>,
     hud_command: Option<Arc<str>>,
     hud_seq: Arc<AtomicU64>,
+    /// Mirror of status.generation_id for the TTS queue's HUD callback.
+    hud_generation: Arc<AtomicU64>,
     has_partial: bool,
     wake: wake::WakeGate,
     review_observation: Option<u64>,
@@ -156,6 +161,9 @@ pub(super) struct Owner {
     terminal: Option<(Reply<CommandReport>, CommandOutcome)>,
     audio_queue: VecDeque<(u64, Pcm)>,
     playing_turn: Option<u64>,
+    /// The one speaking source for the HUD (brain audio + local TTS).
+    /// Frente 4's TTS queue replaces this writer; see overlay::hud_state.
+    speaking_flag: SpeakingFlag,
     dialogue: Option<Dialogue>,
     speech: Option<Microphone>,
     playback: Option<BoxFuture<'static, Result<(), AudioError>>>,
@@ -234,7 +242,31 @@ impl Owner {
         let tts_pt_br = Arc::new(AtomicBool::new(
             config.locale == crate::i18n::Locale::PtBr,
         ));
-        let tts_gate = dialogue::new_tts_gate(&config.wake_words, tts_pt_br.clone());
+        // One speaking truth: queue.is_speaking() is the source; its
+        // transitions mirror into the SpeakingFlag and HUD Speaking cues.
+        let speaking_flag = SpeakingFlag::default();
+        let hud_seq = Arc::new(AtomicU64::default());
+        let hud_generation = Arc::new(AtomicU64::new(1));
+        let on_speaking_change: crate::tts_barge::SpeakingChange = {
+            let overlay = overlay.clone();
+            let speaking_flag = speaking_flag.clone();
+            let hud_seq = hud_seq.clone();
+            let hud_generation = hud_generation.clone();
+            Arc::new(move |speaking| {
+                speaking_flag.set(speaking);
+                overlay.feedback(HudCue {
+                    generation_id: hud_generation.load(Ordering::Acquire),
+                    seq: hud_seq.fetch_add(1, Ordering::Relaxed) + 1,
+                    at: Instant::now(),
+                    kind: HudCueKind::Speaking(speaking),
+                });
+            })
+        };
+        let tts_gate = dialogue::new_tts_gate(
+            &config.wake_words,
+            tts_pt_br.clone(),
+            on_speaking_change,
+        );
         Self {
             outcomes: broadcast::channel(16).0,
             budget,
@@ -289,7 +321,8 @@ impl Owner {
             pending: None,
             active_command: None,
             hud_command: None,
-            hud_seq: Arc::default(),
+            hud_seq,
+            hud_generation,
             has_partial: false,
             wake,
             review_observation: None,
@@ -300,6 +333,7 @@ impl Owner {
             terminal: None,
             audio_queue: VecDeque::new(),
             playing_turn: None,
+            speaking_flag,
             dialogue: None,
             speech: None,
             playback: None,
@@ -429,10 +463,17 @@ impl Owner {
                         // The sink can still hold samples after submission completes.
                         self.playback = None;
                         self.start_playback();
+                        if self.playback.is_none()
+                            && !self.audio.as_ref().is_some_and(|audio| audio.is_playing())
+                        {
+                            self.set_speaking(false);
+                        }
                     }
                     TurnWork::Playback(Err(error)) => {
                         self.clear_playback();
+                        self.set_speaking(false);
                         self.pause_with_error(error).await;
+                        self.hud_error(HudErrorKind::Action);
                     }
                     TurnWork::Job(work, completion) => {
                         let work = *work;

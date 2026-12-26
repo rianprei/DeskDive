@@ -340,8 +340,13 @@ enum Msg {
     Speak { generation: u64, sentence: String },
 }
 
+/// Called on speaking transitions (true at first sentence, false when
+/// the queue drains or a stop discards the rest). HUD cue wiring.
+pub type SpeakingChange = Arc<dyn Fn(bool) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct SpeechQueue {
+    on_change: Option<SpeakingChange>,
     tx: Sender<Msg>,
     current: Arc<Mutex<Option<Child>>>,
     speaking: Arc<AtomicBool>,
@@ -353,8 +358,15 @@ pub struct SpeechQueue {
 
 impl SpeechQueue {
     pub fn spawn(builder: CommandBuilder) -> Self {
+        Self::spawn_with_callback(builder, Arc::new(|_| {}))
+    }
+
+    /// Spawn reporting speaking transitions: `is_speaking()` is the
+    /// source of truth, the callback mirrors it (HUD SpeakingFlag+cue).
+    pub fn spawn_with_callback(builder: CommandBuilder, on_change: SpeakingChange) -> Self {
         let (tx, rx) = channel::<Msg>();
         let queue = Self {
+            on_change: Some(on_change),
             tx,
             current: Arc::new(Mutex::new(None)),
             speaking: Arc::new(AtomicBool::new(false)),
@@ -379,10 +391,13 @@ impl SpeechQueue {
         {
             self.queued.fetch_sub(1, Ordering::SeqCst);
             if generation != self.generation.load(Ordering::SeqCst) {
+                if self.queued.load(Ordering::SeqCst) == 0 {
+                    self.set_speaking(false);
+                }
                 continue; // sentença de antes de um stop: descarta
             }
             self.echo.lock().unwrap().note_speaking(&sentence);
-            self.speaking.store(true, Ordering::SeqCst);
+            self.set_speaking(true);
             let mut cmd = builder(&sentence);
             // Grupo próprio: stop mata pipeline inteiro (piper+player),
             // não só o sh do pipeline.
@@ -436,7 +451,9 @@ impl SpeechQueue {
                 }
                 Err(_) => { /* player ausente: sentença pulada, fila segue */ }
             }
-            self.speaking.store(false, Ordering::SeqCst);
+            if self.queued.load(Ordering::SeqCst) == 0 {
+                self.set_speaking(false);
+            }
             let now = Instant::now();
             *self.last_finished.lock().unwrap() = Some(now);
             self.echo.lock().unwrap().note_finished(now);
@@ -469,6 +486,18 @@ impl SpeechQueue {
 
     pub fn is_speaking(&self) -> bool {
         self.speaking.load(Ordering::SeqCst)
+    }
+
+    pub fn has_pending(&self) -> bool {
+        self.queued.load(Ordering::SeqCst) > 0
+    }
+
+    fn set_speaking(&self, speaking: bool) {
+        if self.speaking.swap(speaking, Ordering::SeqCst) != speaking
+            && let Some(on_change) = &self.on_change
+        {
+            on_change(speaking);
+        }
     }
 
     /// Mic deve ficar em gate (ducking) enquanto fala + cauda curta:
@@ -707,6 +736,22 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         f()
+    }
+
+    #[test]
+    fn speaking_callback_espelha_fila_sem_flicker_entre_sentencas() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let q = SpeechQueue::spawn_with_callback(
+            fake_player("0.2"),
+            Arc::new(move |speaking| sink.lock().unwrap().push(speaking)),
+        );
+        q.speak("Primeira sentença.");
+        q.speak("Segunda sentença.");
+        assert!(wait_until(|| q.is_speaking(), Duration::from_secs(2)));
+        assert!(wait_until(|| !q.is_speaking(), Duration::from_secs(3)));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(*seen.lock().unwrap(), vec![true, false]);
     }
 
     #[test]
