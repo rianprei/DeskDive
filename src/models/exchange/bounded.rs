@@ -19,6 +19,7 @@ use crate::{
         brain::{
             MotorMode, Usage, UsageMeter, Vision, anthropic,
             chat::Call,
+            context::{self, DedupDecision, ScreenDedup},
             history::{HttpEpoch, declarations_for_mode},
             media, ollama,
             tools::{self, FinishOnSuccess, Scene},
@@ -121,6 +122,8 @@ pub(in crate::models) trait Codec: Clone + Send + Sync + 'static {
         detail: &str,
     ) -> Result<(), ModelError>;
     fn prune_images(&self, turn: &mut [Value]);
+    /// Attach a short text note (deduped-screenshot placeholder) to the turn.
+    fn attach_note(&self, turn: &mut Vec<Value>, text: &str) -> Result<(), ModelError>;
     fn answer(&self, call: &Call, result: &Value) -> Value;
     fn answers(&self, items: Vec<Value>) -> Vec<Value> {
         items
@@ -179,6 +182,7 @@ struct Transcript {
     generation: Option<u64>,
     completed: usize,
     merged: Option<Value>,
+    dedup: ScreenDedup,
 }
 
 enum AfterTools {
@@ -205,6 +209,7 @@ impl Transcript {
             self.results.clear();
             self.generation = Some(generation);
             self.scene = Scene::default();
+            self.dedup.reset();
         }
         Ok(())
     }
@@ -361,6 +366,15 @@ impl<C: Codec> Client<C> {
         events: &Events<BrainEvent>,
     ) -> Result<(), ModelError> {
         let config = &self.config;
+        // Lean, fenced context: cap resent transcript bytes and strip
+        // credential-shaped strings from history/tool results before they
+        // travel again. The current user turn is not redacted: a secret the
+        // user explicitly asked to type must reach the tool call once, but
+        // it must not persist in resent history afterwards.
+        context::bound_transcript(&mut history.messages);
+        for message in &mut history.messages {
+            context::redact_value(message);
+        }
         let mut prior = history.messages.as_slice();
         if let Some((last, rest)) = prior.split_last()
             && let Some(first) = turn.first_mut()
@@ -422,7 +436,11 @@ impl<C: Codec> Client<C> {
         if history.epoch.sending_image() {
             self.codec.prune_images(&mut turn);
         }
+        let delivery = history.epoch.delivery();
         history.epoch.accepted(events).await?;
+        if let Some(crate::frame::FrameDelivery::Sent(id)) = delivery {
+            history.dedup.mark_sent(id);
+        }
         history.epoch.stage(item, &text);
         history.scene = scene;
         // If a takeover aborts a turn merged with a previous user message,
@@ -488,11 +506,15 @@ impl<C: Codec> Brain for Client<C> {
                     history.messages.clear();
                     history.completed = 0;
                     history.scene = Scene::default();
+                    history.dedup.reset();
                     if matches!(item, BrainInput::RotateEpoch(_)) {
                         screen = None;
                     }
                 }
                 ctx.memory.snapshot = None;
+                // A new user request always gets a fresh look at the screen;
+                // only tool-loop turns may reuse an unchanged screenshot.
+                let force_frame = matches!(item, BrainInput::Text(_));
                 let mut turn = match item {
                     BrainInput::FlushEpoch { .. } | BrainInput::RotateEpoch(_) => continue,
                     BrainInput::Observation {
@@ -552,12 +574,31 @@ impl<C: Codec> Brain for Client<C> {
                 }
                 let mut scene = history.scene;
                 if let Some((o, revision)) = screen.take() {
-                    history.epoch.offer(&o, revision, &mut scene);
-                    let vision = &client.config.vision;
-                    let image = media::jpeg(o.frame, vision.vision_max_edge).await?;
-                    client
-                        .codec
-                        .attach_image(&mut turn, image, &vision.image_detail)?;
+                    match history.dedup.offer(&o, force_frame) {
+                        DedupDecision::Unchanged {
+                            last_sent_observation_id,
+                        } => {
+                            history.epoch.offer_unchanged(
+                                &o,
+                                revision,
+                                &mut scene,
+                                last_sent_observation_id,
+                            );
+                            client.codec.attach_note(
+                                &mut turn,
+                                &context::unchanged_placeholder(last_sent_observation_id),
+                            )?;
+                            client.config.usage.record_skipped_frame();
+                        }
+                        DedupDecision::Send => {
+                            history.epoch.offer(&o, revision, &mut scene);
+                            let vision = &client.config.vision;
+                            let image = media::jpeg(o.frame, vision.vision_max_edge).await?;
+                            client
+                                .codec
+                                .attach_image(&mut turn, image, &vision.image_detail)?;
+                        }
+                    }
                 }
                 client
                     .respond(&ctx, &mut history, turn, scene, &item, &events)

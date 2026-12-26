@@ -72,6 +72,16 @@ impl Codec for Gemini {
         Ok(())
     }
 
+    fn attach_note(&self, turn: &mut Vec<Value>, text: &str) -> Result<(), ModelError> {
+        let last = turn.last_mut().ok_or_else(invalid_response)?;
+        if let Some(parts) = last["parts"].as_array_mut() {
+            parts.push(json!({"text":text}));
+        } else {
+            turn.push(json!({"role":"user","parts":[{"text":text}]}));
+        }
+        Ok(())
+    }
+
     fn prune_images(&self, turn: &mut [Value]) {
         for item in turn {
             if item["role"] == "user"
@@ -108,9 +118,11 @@ impl Codec for Gemini {
             "contents":history.iter().chain(turn).collect::<Vec<_>>(),
             "tools":[{"functionDeclarations":tools}]
         });
+        let mut parts = vec![json!({"text":super::context::SCREEN_FENCE})];
         if !epoch.prefix.is_empty() {
-            body["systemInstruction"] = json!({"parts":[{"text":epoch.prefix}]});
+            parts.push(json!({"text":epoch.prefix}));
         }
+        body["systemInstruction"] = json!({"parts":parts});
         cfg.transport.post("").json(&body)
     }
 

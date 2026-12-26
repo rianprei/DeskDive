@@ -175,7 +175,7 @@ pub(in crate::models) fn instruction_parts(
     prefix: &EpochSnapshot,
     split_summary: bool,
 ) -> Vec<String> {
-    let mut lines = Vec::new();
+    let mut lines = vec![crate::models::brain::context::SCREEN_FENCE.to_owned()];
     if prefix.execution_mode == ExecutionMode::Guide {
         lines.push("Guide the user with observations and annotations only.".to_owned());
     }
