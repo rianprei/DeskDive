@@ -578,6 +578,7 @@ impl Records {
         let response = request.send().await;
         if let Ok(response) = &response {
             crate::models::dev::http_status(response.status().as_u16(), started.elapsed());
+            super::trace::http_status(response.status().as_u16());
         }
         tracing::debug!(
             request_ms = started.elapsed().as_millis(),

@@ -281,7 +281,7 @@ async fn launch(
     let (mut models, runtime) = bind_runtime(&app, &store, ledger.clone())?;
     if matches!(command, Command::Run { dev: true, .. }) {
         eprintln!(
-            "[dev] Standalone Brain trace enabled. Prompts, actions and replies may contain sensitive text."
+            "[dev] Standalone Brain trace enabled. Only protocol structure is printed; prompts, replies and credentials never cross to stderr."
         );
         if let Some(effort) = app
             .providers
@@ -294,9 +294,10 @@ async fn launch(
         {
             eprintln!("[dev] configured reasoning_effort={effort}");
         }
-        models.brain = deskdive::models::dev::trace(models.brain, |line| {
-            let _ = writeln!(io::stderr().lock(), "{line}");
-        });
+        models.brain =
+            deskdive::models::brain::with_standalone_trace_sink(models.brain, |line| {
+                let _ = writeln!(io::stderr().lock(), "{line}");
+            });
     }
     let headless = match command {
         Command::Mcp { headless, .. } => *headless || !desktop.capabilities().capture,

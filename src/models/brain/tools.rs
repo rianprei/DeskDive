@@ -513,6 +513,7 @@ pub(in crate::models) fn checked(
     args: Value,
     chat: bool,
 ) -> Result<(Update, FinishOnSuccess), ToolError> {
+    super::trace::tool(name, &args, chat);
     let validate = || -> Result<_, ToolError> {
         check_mode(motor, name, &args)?;
         let finish = match args.get("finish_on_success") {

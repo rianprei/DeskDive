@@ -318,6 +318,7 @@ impl<C: Codec> Client<C> {
                 }
                 epoch.count_upload(&cfg.usage);
                 crate::models::dev::request(cfg.model.as_deref(), epoch.sending_image(), retry);
+                crate::models::brain::trace::http_request();
                 self.codec.request(cfg, tools, epoch, prior, turn)
             },
         )
