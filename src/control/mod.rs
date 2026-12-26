@@ -106,6 +106,14 @@ impl CommandOutcome {
     }
 }
 
+/// Terminal result of one command turn, including the assistant reply text
+/// accumulated during that turn (when the brain produced any).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandReport {
+    pub outcome: CommandOutcome,
+    pub text: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionResetReason {
@@ -534,7 +542,7 @@ type Reply<T> = oneshot::Sender<Result<T, ControlError>>;
 
 enum CommandReply {
     Accepted(Reply<()>),
-    Terminal(Reply<CommandOutcome>),
+    Terminal(Reply<CommandReport>),
 }
 
 impl CommandReply {
@@ -722,6 +730,15 @@ impl ControlHandle {
         origin: CommandOrigin,
         text: String,
     ) -> Result<CommandOutcome, ControlError> {
+        Ok(self.command_report_with_origin(origin, text).await?.outcome)
+    }
+
+    /// Like `command_with_origin`, but also returns the assistant reply text.
+    pub async fn command_report_with_origin(
+        &self,
+        origin: CommandOrigin,
+        text: String,
+    ) -> Result<CommandReport, ControlError> {
         ask(&self.controls, |tx| {
             Control::Command(origin, text, CommandReply::Terminal(tx))
         })

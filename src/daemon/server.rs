@@ -308,6 +308,7 @@ impl DaemonServer {
             active_jobs: usize::from(job.is_some()),
             permission_pending: job.as_ref().is_some_and(|j| j.pending.is_some()),
             capture_regions: true,
+            prompt_reply: true,
             instance: Some(self.instance().clone()),
         })
     }
@@ -358,11 +359,11 @@ impl DaemonServer {
 
     /// Origin is chosen by an in-process caller. Wire prompts are always CLI.
     pub async fn prompt(&self, owner: GrantOwner, text: String) -> IpcResponse {
-        self.run_prompt(owner, text)
+        self.run_prompt(owner, text, false)
             .await
             .unwrap_or_else(Into::into)
     }
-    async fn run_prompt(&self, owner: GrantOwner, text: String) -> Response {
+    async fn run_prompt(&self, owner: GrantOwner, text: String, with_report: bool) -> Response {
         let origin = match owner {
             GrantOwner::Cli => CommandOrigin::Cli,
             GrantOwner::Tui => CommandOrigin::Tui,
@@ -387,14 +388,21 @@ impl DaemonServer {
             _ => {}
         }
         // Disconnecting a client must not release ownership of an executing turn.
-        let outcome = tokio::spawn(async move {
+        let report = tokio::spawn(async move {
             let _grant = grant;
-            control.command_with_origin(origin, text).await
+            control.command_report_with_origin(origin, text).await
         })
         .await
         .map_err(|_| Failure::Invalid("command_aborted"))??;
-        self.0.overlay.set_companion_outcome(outcome);
-        Ok(IpcResponse::CommandOutcome(outcome))
+        self.0.overlay.set_companion_outcome(report.outcome);
+        if with_report {
+            Ok(IpcResponse::PromptReport {
+                outcome: report.outcome,
+                text: report.text,
+            })
+        } else {
+            Ok(IpcResponse::CommandOutcome(report.outcome))
+        }
     }
 
     pub async fn request(&self, request: IpcRequest) -> IpcResponse {
@@ -405,7 +413,13 @@ impl DaemonServer {
         let control = self.control();
         match request {
             Status => return Ok(IpcResponse::Status(self.status().await?)),
-            Prompt { text } => return self.run_prompt(GrantOwner::Cli, text).await,
+            Prompt { text } => return self.run_prompt(GrantOwner::Cli, text, false).await,
+            PromptWithReport { text, nonce } => {
+                if nonce != self.instance().nonce {
+                    return Err(Failure::Invalid("daemon_instance_changed"));
+                }
+                return self.run_prompt(GrantOwner::Cli, text, true).await;
+            }
             Observe(ref capture)
             | ObserveRoi {
                 request: ref capture,

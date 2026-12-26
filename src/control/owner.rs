@@ -145,7 +145,7 @@ pub(super) struct Owner {
     command_origin: Option<CommandOrigin>,
     command_acted: bool,
     turn_outcome: CommandOutcome,
-    terminal: Option<(Reply<CommandOutcome>, CommandOutcome)>,
+    terminal: Option<(Reply<CommandReport>, CommandOutcome)>,
     audio_queue: VecDeque<(u64, Pcm)>,
     playing_turn: Option<u64>,
     dialogue: Option<Dialogue>,

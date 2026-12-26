@@ -41,6 +41,13 @@ pub enum IpcRequest {
     Prompt {
         text: String,
     },
+    /// Prompt variant for peers advertising `prompt_reply`; the nonce pins
+    /// the request to the daemon instance whose status was negotiated, so a
+    /// replaced daemon never executes it.
+    PromptWithReport {
+        text: String,
+        nonce: Uuid,
+    },
     Observe(CaptureRequest),
     ObserveRoi {
         request: CaptureRequest,
@@ -97,6 +104,11 @@ pub enum IpcResponse {
     Status(DaemonStatus),
     Accepted,
     CommandOutcome(crate::control::CommandOutcome),
+    PromptReport {
+        outcome: crate::control::CommandOutcome,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
     Submitted(crate::host::SubmissionOutcome),
     Planned {
         #[serde(default)]
@@ -324,4 +336,63 @@ async fn serve(
         server.cancellation_token().cancel();
     }
     result
+}
+
+#[cfg(test)]
+mod prompt_report_tests {
+    use super::*;
+    use crate::control::CommandOutcome;
+
+    #[test]
+    fn prompt_report_omits_none_text_and_deserializes_legacy_payload() {
+        let legacy = r#"{"prompt_report":{"outcome":"completed"}}"#;
+        let decoded: IpcResponse = serde_json::from_str(legacy).expect("legacy prompt report");
+        assert!(matches!(
+            decoded,
+            IpcResponse::PromptReport {
+                outcome: CommandOutcome::Completed,
+                text: None,
+            }
+        ));
+        let encoded = serde_json::to_string(&decoded).expect("encode prompt report");
+        assert!(!encoded.contains("\"text\""));
+        let msgpack = rmp_serde::to_vec_named(&decoded).expect("encode msgpack prompt report");
+        let msgpack_decoded: IpcResponse =
+            rmp_serde::from_slice(&msgpack).expect("decode msgpack prompt report");
+        assert!(matches!(
+            msgpack_decoded,
+            IpcResponse::PromptReport {
+                outcome: CommandOutcome::Completed,
+                text: None,
+            }
+        ));
+    }
+
+    #[test]
+    fn prompt_report_round_trips_assistant_reply_text() {
+        let reply = IpcResponse::PromptReport {
+            outcome: CommandOutcome::Completed,
+            text: Some("Opened Calculator.".into()),
+        };
+        let encoded = serde_json::to_string(&reply).expect("encode reply");
+        assert!(encoded.contains("Opened Calculator."));
+        let decoded: IpcResponse = serde_json::from_str(&encoded).expect("decode reply");
+        assert!(matches!(
+            decoded,
+            IpcResponse::PromptReport {
+                outcome: CommandOutcome::Completed,
+                text: Some(ref t),
+            } if t == "Opened Calculator."
+        ));
+        let msgpack = rmp_serde::to_vec_named(&reply).expect("encode msgpack reply");
+        let msgpack_decoded: IpcResponse =
+            rmp_serde::from_slice(&msgpack).expect("decode msgpack reply");
+        assert!(matches!(
+            msgpack_decoded,
+            IpcResponse::PromptReport {
+                outcome: CommandOutcome::Completed,
+                text: Some(ref t),
+            } if t == "Opened Calculator."
+        ));
+    }
 }

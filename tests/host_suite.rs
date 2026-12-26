@@ -597,6 +597,7 @@ async fn legacy_daemons_reject_region_requests_instead_of_widening_captures() {
                         active_jobs: 0,
                         permission_pending: false,
                         capture_regions: false,
+                        prompt_reply: false,
                         instance: Some(InstanceMetadata {
                             pid: 1,
                             nonce: uuid::Uuid::nil(),
@@ -649,4 +650,144 @@ async fn legacy_daemons_reject_region_requests_instead_of_widening_captures() {
             .all(|request| matches!(request, IpcRequest::Status)),
         "{seen:?}"
     );
+}
+
+#[tokio::test]
+async fn attached_prompt_returns_assistant_reply_text() {
+    use deskdive::{control::CommandOutcome, models::BrainEvent};
+    let f = Fixture::start(true, ExecutionMode::Standard).await;
+    let host = IpcHost::new(f.client.clone());
+    let prompt = host.prompt("open the calculator".into());
+    let turn = async {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while f.io.brains.lock().unwrap().is_empty()
+                || f.io.brain_inputs.lock().unwrap().len() < 2
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let brain = f.io.brains.lock().unwrap()[0].1.clone();
+        brain
+            .unbounded_send(BrainEvent::TextDelta("Opened Calculator.".into()))
+            .unwrap();
+        brain.unbounded_send(BrainEvent::Finished).unwrap();
+    };
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(prompt, turn) })
+            .await
+            .unwrap();
+    assert_eq!(
+        result.unwrap(),
+        (
+            Some(CommandOutcome::Completed),
+            Some("Opened Calculator.".into())
+        )
+    );
+    f.close().await;
+}
+
+#[tokio::test]
+async fn attached_prompt_negotiates_report_and_never_replays_on_legacy() {
+    use deskdive::control::{CommandOutcome, ControlStatus};
+    struct Peer {
+        seen: Mutex<Vec<IpcRequest>>,
+        prompt_reply: bool,
+        nonce: uuid::Uuid,
+    }
+    impl DaemonIpc for Peer {
+        fn request(
+            &self,
+            request: IpcRequest,
+        ) -> futures::future::BoxFuture<'_, std::io::Result<IpcResponse>> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(request.clone());
+                Ok(match request {
+                    IpcRequest::Status => IpcResponse::Status(DaemonStatus {
+                        session: ControlStatus {
+                            state: SessionState::Ready,
+                            session_id: "peer".into(),
+                            generation_id: 1,
+                            scene_revision: 0,
+                            observation_id: None,
+                            next_seq: 1,
+                            review_id: None,
+                            execution_epoch: Default::default(),
+                            grant_owner: None,
+                            hud_command: None,
+                            client_busy: false,
+                            hud_hidden: false,
+                        },
+                        grant_owner: None,
+                        settings: Default::default(),
+                        active_route: None,
+                        active_jobs: 0,
+                        permission_pending: false,
+                        capture_regions: true,
+                        prompt_reply: self.prompt_reply,
+                        instance: Some(InstanceMetadata {
+                            pid: 1,
+                            nonce: self.nonce,
+                            protocol_version: deskdive::host::IPC_PROTOCOL_VERSION,
+                        }),
+                    }),
+                    IpcRequest::Prompt { .. } => {
+                        IpcResponse::CommandOutcome(CommandOutcome::Completed)
+                    }
+                    IpcRequest::PromptWithReport { nonce, .. } if nonce == self.nonce => {
+                        IpcResponse::PromptReport {
+                            outcome: CommandOutcome::Completed,
+                            text: Some("done".into()),
+                        }
+                    }
+                    _ => IpcResponse::Error {
+                        code: "invalid_request".into(),
+                        message: "unexpected".into(),
+                    },
+                })
+            })
+        }
+    }
+    for (prompt_reply, expected_text) in [(false, None), (true, Some("done".into()))] {
+        let nonce = uuid::Uuid::new_v4();
+        let peer = Arc::new(Peer {
+            seen: Mutex::new(Vec::new()),
+            prompt_reply,
+            nonce,
+        });
+        let host = IpcHost::new(peer.clone());
+        assert_eq!(
+            host.prompt("hello".into()).await.unwrap(),
+            (Some(CommandOutcome::Completed), expected_text)
+        );
+        let seen = peer.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "exactly one prompt, never replayed: {seen:?}");
+        if prompt_reply {
+            assert!(matches!(
+                &seen[1],
+                IpcRequest::PromptWithReport { text, nonce: sent } if text == "hello" && *sent == nonce
+            ));
+        } else {
+            assert!(matches!(&seen[1], IpcRequest::Prompt { text } if text == "hello"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn prompt_with_report_rejects_a_foreign_daemon_nonce_without_executing() {
+    let f = Fixture::start(true, ExecutionMode::Standard).await;
+    let reply = f
+        .server
+        .request(IpcRequest::PromptWithReport {
+            text: "scroll down".into(),
+            nonce: uuid::Uuid::new_v4(),
+        })
+        .await;
+    assert!(matches!(
+        reply,
+        IpcResponse::Error { ref code, .. } if code == "daemon_instance_changed"
+    ));
+    assert!(f.io.applied.lock().unwrap().is_empty());
+    f.close().await;
 }

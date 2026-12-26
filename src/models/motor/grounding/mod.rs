@@ -17,6 +17,9 @@ pub(super) struct Client {
 }
 
 const MAX_EDGE: u32 = 1280;
+/// The request always asks for norm1000, so a reply that omits its units
+/// is read in the requested units instead of guessing from magnitudes.
+const DEFAULT_SPACE: Space = Space::Norm1000;
 type Location = (NormPoint, Option<Rect>);
 
 #[derive(Clone, Copy)]
@@ -303,15 +306,7 @@ fn parse(
         None => match reply.get("normalized") {
             Some(Value::Bool(true)) => Space::Normalized,
             Some(Value::Bool(false)) => Space::Pixel,
-            None if point
-                .iter()
-                .flatten()
-                .chain(bounds.iter().flatten())
-                .any(|&n| n > 1.) =>
-            {
-                Space::Pixel
-            }
-            None => Space::Normalized,
+            None => DEFAULT_SPACE,
             _ => return Err(invalid()),
         },
         _ => return Err(invalid()),
@@ -427,6 +422,50 @@ mod tests {
             ),
             Err(ModelError::Protocol(_))
         ));
+    }
+
+    #[test]
+    fn omitted_units_follow_requested_norm1000_for_points_and_candidates() {
+        let screen = Rect {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 720,
+        };
+        let (point, _) = parse(&json!({"point": [500, 500]}), (1280, 720), screen, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(point, NormPoint { x: 0.5, y: 0.5 });
+        // Bare candidate coordinates inherit the requested units, while an
+        // explicit per-candidate space still wins.
+        let (point, _) = parse(
+            &json!({"label": "Save", "point": [500, 800]}),
+            (1280, 720),
+            screen,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(point, NormPoint { x: 0.5, y: 0.8 });
+        let (point, _) = parse(
+            &json!({"label": "Save as", "point": [0.25, 0.1], "space": "normalized"}),
+            (1280, 720),
+            screen,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(point, NormPoint { x: 0.25, y: 0.1 });
+        // The explicit boolean flag remains an explicit unit declaration.
+        let (point, _) = parse(
+            &json!({"point": [0.25, 0.1], "normalized": true}),
+            (1280, 720),
+            screen,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(point, NormPoint { x: 0.25, y: 0.1 });
     }
 
     #[tokio::test]

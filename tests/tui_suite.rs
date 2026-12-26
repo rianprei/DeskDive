@@ -177,6 +177,7 @@ fn connected(app: &mut Console, nonce: uuid::Uuid, revision: u64, locale: Locale
         active_jobs: 0,
         permission_pending: false,
         capture_regions: true,
+        prompt_reply: true,
         instance: Some(InstanceMetadata {
             pid: 42,
             nonce,
@@ -628,6 +629,31 @@ async fn controls_and_replay() {
         &[Esc, Esc, KeyCode::Tab, KeyCode::Tab, KeyCode::BackTab],
     );
     assert_eq!(a.tab, Tab::System)
+}
+#[test]
+fn a_stopped_session_offers_resume_instead_of_pause() {
+    use MsgKey::*;
+    let (_dir, _path, mut app) = fixture("");
+    connected(&mut app, uuid::Uuid::new_v4(), 1, Locale::En);
+    let en = I18nCatalog::new(Locale::En);
+    let resume = format!("[r] {}", en.text(BtnResume));
+    let pause = format!("[p] {}", en.text(BtnPause));
+    let mut data = app.status.clone().unwrap();
+    data.session.state = SessionState::Terminated;
+    app.receive(&IpcRequest::Status, Ok(IpcResponse::Status(data.clone())));
+    let text = draw(&app, 79, 24);
+    assert!(text.contains(en.text(StatusStopped)), "{text}");
+    assert!(text.contains(&resume), "{text}");
+    assert!(!text.contains(&pause), "{text}");
+    assert_eq!(app.handle(Char('r')), Action::Request(IpcRequest::Resume));
+    assert_eq!(app.handle(Char('p')), Action::None);
+    data.session.state = SessionState::Listening;
+    app.receive(&IpcRequest::Status, Ok(IpcResponse::Status(data)));
+    let text = draw(&app, 79, 24);
+    assert!(text.contains(&pause), "{text}");
+    assert!(!text.contains(&resume), "{text}");
+    assert_eq!(app.handle(Char('r')), Action::None);
+    assert_eq!(app.handle(Char('p')), Action::Request(IpcRequest::Pause));
 }
 #[test]
 fn cost_never_masks_unknown() {

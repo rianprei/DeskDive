@@ -92,6 +92,42 @@ impl IpcHost {
         }
     }
 
+    /// Send exactly one prompt. Only a peer advertising `prompt_reply` on
+    /// its status receives `PromptWithReport` (pinned to that instance by
+    /// nonce); older daemons get the legacy request and no reply text. A
+    /// failed or uncertain reply is never replayed as a second prompt.
+    pub async fn prompt(
+        &self,
+        text: String,
+    ) -> Result<(Option<CommandOutcome>, Option<String>), HostError> {
+        let negotiated = match self.request(IpcRequest::Status).await? {
+            IpcResponse::Status(status) if status.prompt_reply => status.instance,
+            IpcResponse::Status(_) => None,
+            _ => {
+                return Err(HostError::Unavailable(
+                    "Unexpected IPC status response".into(),
+                ));
+            }
+        };
+        let Some(instance) = negotiated else {
+            return Ok((self.command(IpcRequest::Prompt { text }).await?, None));
+        };
+        match self
+            .request(IpcRequest::PromptWithReport {
+                text,
+                nonce: instance.nonce,
+            })
+            .await?
+        {
+            IpcResponse::PromptReport { outcome, text } => Ok((Some(outcome), text)),
+            IpcResponse::CommandOutcome(outcome) => Ok((Some(outcome), None)),
+            IpcResponse::Accepted => Ok((None, None)),
+            _ => Err(HostError::ProtocolMismatch(
+                "Unexpected IPC prompt response".into(),
+            )),
+        }
+    }
+
     /// Session controls and older v2 daemons only acknowledge acceptance.
     pub async fn command(&self, request: IpcRequest) -> Result<Option<CommandOutcome>, HostError> {
         if !matches!(
