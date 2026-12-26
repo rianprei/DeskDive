@@ -1,4 +1,7 @@
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::{
+    fmt::Display,
+    io::{self, BufRead, IsTerminal, Write},
+};
 
 use deskdive::{
     control::{CommandOutcome, ControlError, ControlHandle, SessionEvent, SessionState},
@@ -27,6 +30,12 @@ fn console() -> io::Result<mpsc::Receiver<io::Result<String>>> {
     Ok(rx)
 }
 
+/// Status lines are advisory. A closed stderr must not end the session, and
+/// `eprintln!` panics when the write fails.
+fn status_line(line: impl Display) {
+    let _ = writeln!(io::stderr(), "{line}");
+}
+
 fn show(state: SessionState) {
     let text = match state {
         SessionState::Ready => STATUS_READY,
@@ -37,7 +46,7 @@ fn show(state: SessionState) {
         SessionState::Reviewing => STATUS_REVIEWING,
         SessionState::Terminated => STATUS_TERMINATED,
     };
-    eprintln!("{text}");
+    status_line(text);
 }
 
 pub async fn run(control: &ControlHandle, prompt: Option<String>) -> Result<(), Error> {
@@ -49,7 +58,9 @@ pub async fn run(control: &ControlHandle, prompt: Option<String>) -> Result<(), 
     let mut writing = false;
     let mut failed = false;
     let mut pending = false;
-    eprintln!("Type a command, /resume or quit. {HINT_DOUBLE_ESC}.");
+    status_line(format_args!(
+        "Type a command, /resume or quit. {HINT_DOUBLE_ESC}."
+    ));
     show(state);
     if state == SessionState::Terminated {
         return Ok(());
@@ -88,7 +99,7 @@ pub async fn run(control: &ControlHandle, prompt: Option<String>) -> Result<(), 
                 }
                 SessionEvent::Error(reason) if !interactive => return Err(reason.into()),
                 SessionEvent::Error(reason) => {
-                    eprintln!("{reason}");
+                    status_line(reason);
                     failed = true;
                 }
             },
@@ -121,7 +132,7 @@ pub async fn run(control: &ControlHandle, prompt: Option<String>) -> Result<(), 
                 match result {
                     Ok(()) => {
                         if reconnect {
-                            eprintln!("Physical input monitor reconnected. Press or move on desktop, then run /resume.");
+                            status_line("Physical input monitor reconnected. Press or move on desktop, then run /resume.");
                         } else {
                             if !resume {
                                 pending = matches!(control.status().await?.state, SessionState::Running | SessionState::Reviewing);
@@ -131,11 +142,11 @@ pub async fn run(control: &ControlHandle, prompt: Option<String>) -> Result<(), 
                     }
                     Err(ControlError::Blocked(_)) if interactive => {
                         failed = true;
-                        eprintln!("Use /reconnect if the monitor disconnected, /resume after a pause, or finish the current review.");
+                        status_line("Use /reconnect if the monitor disconnected, /resume after a pause, or finish the current review.");
                     }
                     Err(ControlError::Desktop(e)) if interactive => {
                         failed = true;
-                        eprintln!("{e}. Use /reconnect after restoring physical input.");
+                        status_line(format_args!("{e}. Use /reconnect after restoring physical input."));
                     }
                     Err(error) => return Err(error.into()),
                 }
@@ -178,9 +189,9 @@ pub async fn attached(host: &IpcHost, prompt: Option<String>) -> Result<(), Erro
                 Some(CommandOutcome::Cancelled | CommandOutcome::Stopped) => {
                     return Err("Command cancelled".into());
                 }
-                Some(CommandOutcome::Planned) => eprintln!("Planned"),
+                Some(CommandOutcome::Planned) => status_line("Planned"),
                 Some(CommandOutcome::AppliedUnverified) => {
-                    eprintln!("Applied without verification")
+                    status_line("Applied without verification")
                 }
                 Some(CommandOutcome::Completed) | None => {}
             },

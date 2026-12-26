@@ -5,7 +5,26 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
-use toml_edit::{DocumentMut, Item, Table};
+use toml_edit::{Array, DocumentMut, Item, Table};
+
+/// Codex starts MCP servers without the desktop session's variables, so its
+/// entry has to name the ones DeskDive needs. Only names are stored, because
+/// some values change at every login.
+const CODEX_ENV_VARS: &[&str] = if cfg!(target_os = "linux") {
+    &[
+        "WAYLAND_DISPLAY",
+        "DISPLAY",
+        "XAUTHORITY",
+        "XDG_RUNTIME_DIR",
+        "XDG_SESSION_TYPE",
+        "XDG_CURRENT_DESKTOP",
+        "HYPRLAND_INSTANCE_SIGNATURE",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "DESKDIVE_SESSION",
+    ]
+} else {
+    &[]
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum HostKind {
@@ -21,6 +40,7 @@ pub enum HostKind {
 #[serde(rename_all = "snake_case")]
 pub enum ConnectOutcome {
     Added,
+    Updated,
     AlreadyConnected,
     Removed,
     AlreadyDisconnected,
@@ -65,14 +85,16 @@ fn update(host: HostKind, binary: Option<&str>, path: Option<&Path>) -> io::Resu
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    let next = match host {
+    let edited = match host {
         HostKind::Codex => edit_toml(original.as_deref().unwrap_or(""), binary)?,
-        HostKind::OpenCode => edit_opencode_json(original.as_deref().unwrap_or("{}"), binary)?,
+        HostKind::OpenCode => edit_opencode_json(original.as_deref().unwrap_or("{}"), binary)?
+            .map(|next| (connect_outcome(binary), next)),
         HostKind::ClaudeCode | HostKind::Cursor => {
             edit_json(original.as_deref().unwrap_or("{}"), "mcpServers", binary)?
+                .map(|next| (connect_outcome(binary), next))
         }
     };
-    let Some(next) = next else {
+    let Some((outcome, next)) = edited else {
         return Ok(if binary.is_some() {
             ConnectOutcome::AlreadyConnected
         } else {
@@ -103,11 +125,14 @@ fn update(host: HostKind, binary: Option<&str>, path: Option<&Path>) -> io::Resu
         let _ = fs::remove_file(tmp);
     }
     result?;
-    Ok(if binary.is_some() {
+    Ok(outcome)
+}
+fn connect_outcome(binary: Option<&str>) -> ConnectOutcome {
+    if binary.is_some() {
         ConnectOutcome::Added
     } else {
         ConnectOutcome::Removed
-    })
+    }
 }
 fn our_executable(command: &str) -> bool {
     // Only the absolute command emitted by this installation is ours. A
@@ -140,9 +165,12 @@ fn is_managed_opencode(entry: &Value) -> bool {
     })
 }
 
+/// Owns the current entry and the older one without `env_vars`.
 fn is_managed_toml(item: &Item) -> bool {
     item.as_table_like().is_some_and(|t| {
-        t.len() == 2
+        let env_vars = t.get("env_vars");
+        t.len() == 2 + usize::from(env_vars.is_some())
+            && env_vars.is_none_or(is_codex_env_vars)
             && t.get("command")
                 .and_then(Item::as_str)
                 .is_some_and(our_executable)
@@ -153,6 +181,23 @@ fn is_managed_toml(item: &Item) -> bool {
                     arr.len() == 1 && arr.get(0).and_then(|v| v.as_str()) == Some("mcp")
                 })
     })
+}
+
+fn is_codex_env_vars(item: &Item) -> bool {
+    !CODEX_ENV_VARS.is_empty()
+        && item
+            .as_value()
+            .and_then(toml_edit::Value::as_array)
+            .is_some_and(|names| {
+                names
+                    .iter()
+                    .map(toml_edit::Value::as_str)
+                    .eq(CODEX_ENV_VARS.iter().copied().map(Some))
+            })
+}
+
+fn codex_env_vars() -> Item {
+    toml_edit::value(CODEX_ENV_VARS.iter().copied().collect::<Array>())
 }
 
 fn edit_json(raw: &str, key: &str, binary: Option<&str>) -> io::Result<Option<String>> {
@@ -225,23 +270,38 @@ fn edit_opencode_json(raw: &str, binary: Option<&str>) -> io::Result<Option<Stri
     Ok(Some(serde_json::to_string_pretty(&root)? + "\n"))
 }
 
-fn edit_toml(raw: &str, binary: Option<&str>) -> io::Result<Option<String>> {
+fn edit_toml(raw: &str, binary: Option<&str>) -> io::Result<Option<(ConnectOutcome, String)>> {
     let mut doc = raw
         .parse::<DocumentMut>()
         .map_err(|_| io::ErrorKind::InvalidData)?;
-    if let Some(command) = binary {
+    let outcome = if let Some(command) = binary {
         let servers = doc
             .entry("mcp_servers")
             .or_insert(Item::Table(Table::new()))
             .as_table_like_mut()
             .ok_or(io::ErrorKind::InvalidData)?;
-        if servers.contains_key("deskdive") {
-            return Ok(None);
+        if let Some(entry) = servers.get_mut("deskdive") {
+            if CODEX_ENV_VARS.is_empty() || !is_managed_toml(entry) {
+                return Ok(None);
+            }
+            let entry = entry
+                .as_table_like_mut()
+                .ok_or(io::ErrorKind::InvalidData)?;
+            if entry.contains_key("env_vars") {
+                return Ok(None);
+            }
+            entry.insert("env_vars", codex_env_vars());
+            ConnectOutcome::Updated
+        } else {
+            let mut entry = Table::new();
+            entry["command"] = toml_edit::value(command);
+            entry["args"] = toml_edit::value(["mcp"].into_iter().collect::<Array>());
+            if !CODEX_ENV_VARS.is_empty() {
+                entry["env_vars"] = codex_env_vars();
+            }
+            servers.insert("deskdive", Item::Table(entry));
+            ConnectOutcome::Added
         }
-        let mut entry = Table::new();
-        entry["command"] = toml_edit::value(command);
-        entry["args"] = toml_edit::value(["mcp"].into_iter().collect::<toml_edit::Array>());
-        servers.insert("deskdive", Item::Table(entry));
     } else {
         let Some(servers) = doc.get_mut("mcp_servers").and_then(Item::as_table_like_mut) else {
             return Ok(None);
@@ -253,6 +313,7 @@ fn edit_toml(raw: &str, binary: Option<&str>) -> io::Result<Option<String>> {
         if servers.is_empty() {
             doc.remove("mcp_servers");
         }
-    }
-    Ok(Some(doc.to_string()))
+        ConnectOutcome::Removed
+    };
+    Ok(Some((outcome, doc.to_string())))
 }

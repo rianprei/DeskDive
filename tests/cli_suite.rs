@@ -1577,13 +1577,12 @@ async fn run_dev_keeps_trace_on_stderr_and_reply_on_stdout() {
     run_text_prompt(true).await;
 }
 
+/// Writes a config in `home` for a loopback Brain that answers one "hello".
 #[cfg(target_os = "linux")]
-async fn run_text_prompt(dev: bool) {
-    use std::{process::Stdio, time::Duration};
+async fn ready_brain(home: &std::path::Path) -> (std::path::PathBuf, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let home = tempfile::tempdir().unwrap();
-    let file = home.path().join("routes.toml");
+    let file = home.join("routes.toml");
     std::fs::write(
         &file,
         format!(
@@ -1630,6 +1629,14 @@ endpoint = "http://{}/v1"
         );
         client.write_all(stream.as_bytes()).await.unwrap();
     });
+    (file, server)
+}
+
+#[cfg(target_os = "linux")]
+async fn run_text_prompt(dev: bool) {
+    use std::{process::Stdio, time::Duration};
+    let home = tempfile::tempdir().unwrap();
+    let (file, server) = ready_brain(home.path()).await;
     let child = tokio::process::Command::new(BIN)
         .kill_on_drop(true)
         .args([
@@ -1663,6 +1670,55 @@ endpoint = "http://{}/v1"
     if dev {
         assert!(stderr.contains("reply I am ready."), "{stderr}");
     }
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        "I am ready."
+    );
+    server.await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn standalone_run_survives_a_closed_stderr() {
+    use std::{process::Stdio, time::Duration};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let home = tempfile::tempdir().unwrap();
+    let (file, server) = ready_brain(home.path()).await;
+    let mut child = tokio::process::Command::new(BIN)
+        .kill_on_drop(true)
+        .args(["run", "--text-only", "--headless", "--locale", "en"])
+        .arg("--config")
+        .arg(file)
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DESKDIVE_SESSION")
+        .env_remove("MISSING_MIC_KEY")
+        .env("HOME", home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = tokio::time::timeout(Duration::from_secs(8), async {
+        let mut stderr = BufReader::new(child.stderr.take().unwrap()).lines();
+        while !stderr
+            .next_line()
+            .await
+            .unwrap()
+            .expect("the session must start")
+            .starts_with("Type a command")
+        {}
+        // The initial state line follows the hint.
+        stderr.next_line().await.unwrap().unwrap();
+        drop(stderr);
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(b"hello\n").await.unwrap();
+        drop(input);
+        child.wait_with_output().await.unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(output.stdout).unwrap().trim(),
         "I am ready."
@@ -2030,6 +2086,26 @@ mod terminal_contracts {
                 let d = &cfg["mcp_servers"]["deskdive"];
                 assert_eq!(d["args"][0].as_str(), Some("mcp"));
                 assert_eq!(d["command"].as_str(), Some(program));
+                // Codex drops these on Linux unless the entry names them. No values.
+                let env_vars = d.get("env_vars");
+                if cfg!(target_os = "linux") {
+                    assert_eq!(
+                        serde_json::json!(env_vars),
+                        serde_json::json!([
+                            "WAYLAND_DISPLAY",
+                            "DISPLAY",
+                            "XAUTHORITY",
+                            "XDG_RUNTIME_DIR",
+                            "XDG_SESSION_TYPE",
+                            "XDG_CURRENT_DESKTOP",
+                            "HYPRLAND_INSTANCE_SIGNATURE",
+                            "DBUS_SESSION_BUS_ADDRESS",
+                            "DESKDIVE_SESSION"
+                        ])
+                    );
+                } else {
+                    assert_eq!(env_vars, None);
+                }
             } else if host == HostKind::OpenCode {
                 let cfg: serde_json::Value = serde_json::from_str(&registered).unwrap();
                 assert_eq!(
@@ -2078,6 +2154,79 @@ mod terminal_contracts {
                 AlreadyDisconnected
             );
             assert_eq!(fs::read_to_string(&path).unwrap(), custom);
+        }
+    }
+    #[test]
+    fn codex_entry_without_env_vars_is_updated_only_on_linux() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let exe = std::env::current_exe().unwrap();
+        let change = |add: bool| {
+            dispatch_connect(HostKind::Codex, add.then_some(exe.as_path()), Some(&path)).unwrap()
+        };
+        assert_eq!(change(true), Added);
+        let fresh: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let rest = "[mcp_servers.other]\ncommand = 'keep' # mine\n";
+        let command = serde_json::json!(exe);
+        for old in [
+            format!("[mcp_servers.deskdive]\ncommand = {command}\nargs = ['mcp']\n"),
+            format!("[mcp_servers]\ndeskdive = {{ command = {command}, args = ['mcp'] }}\n"),
+        ] {
+            let raw = format!("{old}\n{rest}");
+            fs::write(&path, &raw).unwrap();
+            if cfg!(target_os = "linux") {
+                assert_eq!(change(true), Updated);
+                let saved = fs::read_to_string(&path).unwrap();
+                let config: toml::Value = toml::from_str(&saved).unwrap();
+                assert_eq!(
+                    config["mcp_servers"]["deskdive"],
+                    fresh["mcp_servers"]["deskdive"]
+                );
+                assert!(saved.ends_with(rest), "{saved}");
+            }
+            let saved = fs::read_to_string(&path).unwrap();
+            assert_eq!(change(true), AlreadyConnected);
+            assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+            // Both the old and the updated entry can be removed.
+            for managed in [&raw, &saved] {
+                fs::write(&path, managed).unwrap();
+                assert_eq!(change(false), Removed);
+                let left = fs::read_to_string(&path).unwrap();
+                assert!(!left.contains("deskdive") && left.ends_with(rest), "{left}");
+            }
+        }
+    }
+    #[test]
+    fn customized_codex_env_vars_are_never_changed_or_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let exe = std::env::current_exe().unwrap();
+        let change = |add: bool| {
+            dispatch_connect(HostKind::Codex, add.then_some(exe.as_path()), Some(&path)).unwrap()
+        };
+        assert_eq!(change(true), Added);
+        let fresh = fs::read_to_string(&path).unwrap();
+        let old = format!(
+            "[mcp_servers.deskdive]\ncommand = {}\nargs = ['mcp']\n",
+            serde_json::json!(exe)
+        );
+        let mut custom = vec![
+            format!("{old}env_vars = []\n"),
+            format!("{old}env_vars = ['DISPLAY']\n"),
+            format!("{old}env_vars = 'DISPLAY'\n"),
+            format!("{old}enabled = false\n"),
+            format!("{old}env = {{ DISPLAY = ':1' }}\n"),
+            format!("{fresh}enabled = false\n"),
+        ];
+        if cfg!(target_os = "linux") {
+            custom.push(fresh.replace("\"DISPLAY\"", "\"DISPLAY\", \"EXTRA\""));
+            custom.push(fresh.replace("\"DISPLAY\"", "{ name = \"DISPLAY\" }"));
+        }
+        for raw in custom {
+            fs::write(&path, &raw).unwrap();
+            assert_eq!(change(true), AlreadyConnected, "{raw}");
+            assert_eq!(change(false), AlreadyDisconnected, "{raw}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), raw);
         }
     }
     #[derive(Default)]
@@ -2207,6 +2356,112 @@ mod terminal_contracts {
                 .unwrap()
                 .ends_with(&[IpcRequest::Status, IpcRequest::Shutdown])
         );
+    }
+    #[tokio::test]
+    async fn ipc_permission_denied_is_distinguished_from_stopped_daemon() {
+        struct DeniedIpc {
+            os_error: Option<i32>,
+        }
+        impl DaemonIpc for DeniedIpc {
+            fn request(
+                &self,
+                _: IpcRequest,
+            ) -> futures::future::BoxFuture<'_, io::Result<IpcResponse>> {
+                let err = match self.os_error {
+                    Some(code) => io::Error::from_raw_os_error(code),
+                    None => io::Error::from(io::ErrorKind::PermissionDenied),
+                };
+                Box::pin(async move { Err(err) })
+            }
+        }
+        impl DaemonProcess for DeniedIpc {
+            fn run(&self) -> futures::future::BoxFuture<'_, io::Result<()>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn start(&self) -> io::Result<u32> {
+                Ok(1)
+            }
+            fn logs(&self) -> io::Result<Vec<String>> {
+                Ok(vec![])
+            }
+        }
+        // Absent daemon remains Unavailable (exit code 4).
+        for absent in [io::ErrorKind::NotFound, io::ErrorKind::ConnectionRefused] {
+            assert_eq!(
+                ipc_output(Err(io::Error::from(absent))),
+                Err(ExitStatusCode::Unavailable)
+            );
+            let err = ipc_management_output(Err(io::Error::from(absent))).unwrap_err();
+            assert_eq!(err.code, ExitStatusCode::Unavailable);
+            assert!(err.json.is_none());
+        }
+        // Transport PermissionDenied maps to Blocked (exit code 5) with structured permission_denied.
+        #[cfg(windows)]
+        let denied_os_error = Some(5); // ERROR_ACCESS_DENIED
+        #[cfg(unix)]
+        let denied_os_error = Some(13); // EACCES on Linux/macOS; libc is feature-gated here
+        #[cfg(not(any(windows, unix)))]
+        let denied_os_error: Option<i32> = None;
+        let synthetic_denied =
+            ipc_management_output(Err(io::Error::from(io::ErrorKind::PermissionDenied)))
+                .unwrap_err();
+        assert_eq!(synthetic_denied.code, ExitStatusCode::Blocked);
+        let synthetic_detail = synthetic_denied.detail.as_deref().unwrap();
+        assert!(
+            synthetic_detail.starts_with("IPC permission denied. "),
+            "{synthetic_detail}"
+        );
+        assert_eq!(synthetic_denied.json.unwrap()["error"], "permission_denied");
+        let raw_denied = || match denied_os_error {
+            Some(code) => io::Error::from_raw_os_error(code),
+            None => io::Error::from(io::ErrorKind::PermissionDenied),
+        };
+        assert_eq!(raw_denied().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(ipc_output(Err(raw_denied())), Err(ExitStatusCode::Blocked));
+        let mgmt = ipc_management_output(Err(raw_denied())).unwrap_err();
+        assert_eq!(mgmt.code, ExitStatusCode::Blocked);
+        let detail = mgmt.detail.as_deref().unwrap();
+        assert!(detail.contains("IPC permission denied"), "{detail}");
+        if let Some(code) = denied_os_error {
+            assert!(detail.contains(&format!("OS error {code}")), "{detail}");
+        }
+        let body = mgmt.json.unwrap();
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["error"], "permission_denied");
+        assert_eq!(body["detail"], detail);
+        // Management commands (daemon status/stop, session, uplink, memory) all preserve Blocked.
+        let ipc = DeniedIpc {
+            os_error: denied_os_error,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let store = MemoryStore::new(temp.path(), &Default::default()).unwrap();
+        let ledger = JsonlLedger::new(temp.path().to_owned()).unwrap();
+        for args in [
+            "daemon status",
+            "daemon stop",
+            "session status",
+            "uplink list",
+            "memory",
+        ] {
+            let mut cli =
+                Cli::try_parse_from(["deskdive"].into_iter().chain(args.split_whitespace()))
+                    .unwrap();
+            let err =
+                dispatch_management(&mut cli, &AppConfig::default(), &ipc, &ipc, &ledger, &store)
+                    .await
+                    .unwrap_err();
+            assert_eq!(err.code, ExitStatusCode::Blocked, "{args}");
+            assert_eq!(err.json.unwrap()["error"], "permission_denied", "{args}");
+        }
+        // IpcHost::attach must propagate PermissionDenied instead of treating it as daemon-not-running.
+        let attached = deskdive::host::IpcHost::attach(std::sync::Arc::new(DeniedIpc {
+            os_error: denied_os_error,
+        }))
+        .await;
+        assert!(matches!(
+            attached,
+            Err(deskdive::host::HostError::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied
+        ));
     }
 }
 

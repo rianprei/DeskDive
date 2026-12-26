@@ -545,5 +545,6 @@ pub async fn dispatch_self_check(
 mod management;
 pub use management::{
     DaemonProcess, ManagementError, dispatch_config, dispatch_credentials, dispatch_daemon,
-    dispatch_management, dispatch_provider, ipc_output,
+    dispatch_management, dispatch_provider, ipc_management_output, ipc_output,
+    ipc_permission_denied_detail, ipc_permission_denied_error,
 };

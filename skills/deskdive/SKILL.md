@@ -87,7 +87,7 @@ deskdive connect claude-code   # or: codex | opencode | cursor
 Manual config targets:
 - **OpenCode**: add the printed `deskdive` block under `"mcp": { "servers": ... }`
 - **Claude Code (`.mcp.json`) / Cursor (`.cursor/mcp.json`)**: `"mcpServers": { "deskdive": { "command": "<printed_binary_path>", "args": ["mcp"] } }`
-- **Codex (`~/.codex/config.toml`)**: `[mcp_servers.deskdive]` with `command = "<printed_binary_path>"` and `args = ["mcp"]`
+- **Codex (`~/.codex/config.toml`)**: `[mcp_servers.deskdive]` with `command = "<printed_binary_path>"` and `args = ["mcp"]`. On Linux also add `env_vars = ["WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "HYPRLAND_INSTANCE_SIGNATURE", "DBUS_SESSION_BUS_ADDRESS", "DESKDIVE_SESSION"]`. Codex does not pass these to MCP servers by default, and DeskDive cannot reach the display without them. List names only, never values. `deskdive connect codex` writes this and adds the list to an older entry it wrote (reporting `updated`); customized entries are left untouched.
 
 To remove the registration later: `deskdive disconnect <host>`.
 

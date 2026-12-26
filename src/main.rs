@@ -8,10 +8,10 @@ use clap::Parser;
 use deskdive::{
     audio, bench,
     cli::{
-        Cli, Command, DaemonCommand, DaemonProcess, ExitStatusCode, Hud, bare_command,
-        dispatch_config,
-        dispatch_credentials, dispatch_management, dispatch_provider, dispatch_session,
-        dispatch_uplink, ipc_output, machine_error, print_result,
+        Cli, Command, DaemonCommand, DaemonProcess, ExitStatusCode, Hud, ManagementError,
+        bare_command, dispatch_config, dispatch_credentials, dispatch_management,
+        dispatch_provider, dispatch_session, dispatch_uplink, ipc_management_output,
+        ipc_permission_denied_error, machine_error, print_result,
     },
     config::{AppConfig, CredentialsStore, EnvFileStore, MemoryStore, default_config_dir},
     control::{self, ControlHandle, ControlRuntime, DesktopClaim, ExecutionMode},
@@ -791,6 +791,22 @@ impl std::fmt::Display for ExitCodeError {
 
 impl std::error::Error for ExitCodeError {}
 
+fn emit_management_error(err: ManagementError, json: bool) -> Result<(), Error> {
+    let announce = err.json.is_none() && err.detail.is_none();
+    if let Some(payload) = err.json
+        && (json || err.detail.is_none())
+    {
+        print_result(&payload, true)?;
+        eprintln!("{}", machine_error(err.code));
+    } else if !json && let Some(detail) = err.detail {
+        eprintln!("{detail}");
+    }
+    Err(Box::new(ExitCodeError {
+        code: err.code,
+        announce,
+    }))
+}
+
 fn ipc_client(app: &AppConfig) -> LocalIpcClient {
     let client = LocalIpcClient::connect_default();
     if let Some(secs) = app.control.ipc_timeout_secs {
@@ -876,23 +892,19 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
 
         Some(Command::Daemon(DaemonCommand::Status)) => {
             let ipc = LocalIpcClient::connect_default();
-            let value = ipc_output(ipc.request(IpcRequest::Status).await).map_err(|code| {
-                ExitCodeError {
-                    code,
-                    announce: true,
-                }
-            })?;
+            let value = match ipc_management_output(ipc.request(IpcRequest::Status).await) {
+                Ok(value) => value,
+                Err(err) => return emit_management_error(err, cli.json),
+            };
             print_result(&value, cli.json)?;
             return Ok(());
         }
         Some(Command::Daemon(DaemonCommand::Stop)) => {
             let ipc = LocalIpcClient::connect_default();
-            let value = ipc_output(ipc.request(IpcRequest::Shutdown).await).map_err(|code| {
-                ExitCodeError {
-                    code,
-                    announce: true,
-                }
-            })?;
+            let value = match ipc_management_output(ipc.request(IpcRequest::Shutdown).await) {
+                Ok(value) => value,
+                Err(err) => return emit_management_error(err, cli.json),
+            };
             print_result(&value, cli.json)?;
             return Ok(());
         }
@@ -913,10 +925,10 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
                 }
                 _ => unreachable!(),
             };
-            let value = ipc_output(result).map_err(|code| ExitCodeError {
-                code,
-                announce: true,
-            })?;
+            let value = match ipc_management_output(result) {
+                Ok(value) => value,
+                Err(err) => return emit_management_error(err, cli.json),
+            };
             print_result(&value, cli.json)?;
             return Ok(());
         }
@@ -962,21 +974,7 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
                 return Ok(());
             }
             Ok(None) => {}
-            Err(err) => {
-                let announce = err.json.is_none();
-                if let Some(json) = err.json {
-                    print_result(&json, true)?;
-                    eprintln!("{}", machine_error(err.code));
-                } else if !cli.json
-                    && let Some(detail) = err.detail
-                {
-                    eprintln!("{detail}");
-                }
-                return Err(Box::new(ExitCodeError {
-                    code: err.code,
-                    announce,
-                }));
-            }
+            Err(err) => return emit_management_error(err, cli.json),
         }
     }
     let app = cli_app_config(&cli)?;
@@ -985,7 +983,13 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
     let attached = if observe_only {
         None
     } else {
-        IpcHost::attach(Arc::new(ipc_client(&app))).await?
+        match IpcHost::attach(Arc::new(ipc_client(&app))).await {
+            Ok(host) => host,
+            Err(HostError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied => {
+                return emit_management_error(ipc_permission_denied_error(&error), cli.json);
+            }
+            Err(error) => return Err(error.into()),
+        }
     };
     #[cfg(target_os = "linux")]
     if attached.is_some() && requested_session.as_deref() == Some("hybrid") {
@@ -1229,6 +1233,9 @@ fn main() -> ExitCode {
                     ) || matches!(
                         e.downcast_ref::<HostError>(),
                         Some(HostError::Blocked(_) | HostError::Busy(_))
+                    ) || matches!(
+                        e.downcast_ref::<HostError>(),
+                        Some(HostError::Io(io)) if io.kind() == io::ErrorKind::PermissionDenied
                     ) =>
                     {
                         ExitStatusCode::Blocked
