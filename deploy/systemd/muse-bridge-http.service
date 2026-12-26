@@ -1,0 +1,20 @@
+[Unit]
+Description=muse-cli-bridge HTTP (OpenAI/Anthropic) for DeskDive brain
+After=network-online.target
+# Sem isto vale o default 5 starts/10s: com RestartSec=2 um crash-loop
+# bate no limite e a unit fica failed ate o watchdog resetar (2min).
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# Credenciais ficam fora do repo: crie o arquivo local (chmod 600).
+EnvironmentFile=%h/.config/muse-cli-bridge/serve.env
+# Ajuste o nome da sessao localmente; nao versione valores da maquina.
+Environment=MUSE_BRIDGE_BRAIN_SESSION_NAME=DeskDive
+ExecStart=%h/.local/bin/muse-cli-bridge serve --http 127.0.0.1:8765
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

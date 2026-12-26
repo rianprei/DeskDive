@@ -1,0 +1,10 @@
+[Unit]
+Description=Run muse bridge healthcheck every 2 minutes
+
+[Timer]
+OnBootSec=1min
+OnActiveSec=30s
+OnUnitActiveSec=2min
+
+[Install]
+WantedBy=timers.target

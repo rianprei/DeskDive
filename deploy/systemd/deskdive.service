@@ -1,0 +1,18 @@
+[Unit]
+Description=DeskDive (GUI em kitty, autostart no login grafico)
+After=graphical-session.target muse-bridge-http.service deskdive-stt.service
+Wants=muse-bridge-http.service deskdive-stt.service
+PartOf=graphical-session.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+ExecStart=/usr/bin/kitty --title DeskDive -e %h/.local/bin/deskdive-launch.sh
+Restart=always
+RestartSec=5
+TimeoutStopSec=10
+
+[Install]
+WantedBy=graphical-session.target
