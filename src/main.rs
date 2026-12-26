@@ -294,10 +294,9 @@ async fn launch(
         {
             eprintln!("[dev] configured reasoning_effort={effort}");
         }
-        models.brain =
-            deskdive::models::brain::with_standalone_trace_sink(models.brain, |line| {
-                let _ = writeln!(io::stderr().lock(), "{line}");
-            });
+        models.brain = deskdive::models::brain::with_standalone_trace_sink(models.brain, |line| {
+            let _ = writeln!(io::stderr().lock(), "{line}");
+        });
     }
     let headless = match command {
         Command::Mcp { headless, .. } => *headless || !desktop.capabilities().capture,
@@ -890,7 +889,6 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
         return tui::run_with_session(&config_path, hud, requested_session, &ipc, &ledger).await;
     }
     match cli.command {
-
         Some(Command::Daemon(DaemonCommand::Status)) => {
             let ipc = LocalIpcClient::connect_default();
             let value = match ipc_management_output(ipc.request(IpcRequest::Status).await) {

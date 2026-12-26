@@ -525,9 +525,9 @@ impl super::RoutePlan {
                 gateway,
                 billing,
                 vision,
-                codex_persist: store.env_file_path().and_then(|path| {
-                    provider.credential_name.clone().map(|name| (path, name))
-                }),
+                codex_persist: store
+                    .env_file_path()
+                    .and_then(|path| provider.credential_name.clone().map(|name| (path, name))),
             })
         };
 
@@ -712,27 +712,24 @@ fn assemble_bundle(
             // closure captures its file path (owned) instead.
             let persist = brain_route.codex_persist.clone();
             let client_id = creds.client_id.clone();
-            let manager = crate::models::codex_auth::CodexTokenManager::new(
-                creds,
-                move |tokens| {
-                    let Some((path, name)) = &persist else { return };
-                    let blob = serde_json::json!({
-                        "client_id": client_id,
-                        "refresh_token": tokens.refresh_token,
-                        "access_token": tokens.access_token,
-                        "expires_at": tokens.expires_at,
-                    })
-                    .to_string();
-                    let file_store = crate::config::EnvFileStore::new(path.clone());
-                    if let Err(err) = crate::config::CredentialsStore::store(
-                        &file_store,
-                        name,
-                        &crate::config::SecretValue::new(blob),
-                    ) {
-                        tracing::warn!("Codex token rotation not persisted: {err}");
-                    }
-                },
-            );
+            let manager = crate::models::codex_auth::CodexTokenManager::new(creds, move |tokens| {
+                let Some((path, name)) = &persist else { return };
+                let blob = serde_json::json!({
+                    "client_id": client_id,
+                    "refresh_token": tokens.refresh_token,
+                    "access_token": tokens.access_token,
+                    "expires_at": tokens.expires_at,
+                })
+                .to_string();
+                let file_store = crate::config::EnvFileStore::new(path.clone());
+                if let Err(err) = crate::config::CredentialsStore::store(
+                    &file_store,
+                    name,
+                    &crate::config::SecretValue::new(blob),
+                ) {
+                    tracing::warn!("Codex token rotation not persisted: {err}");
+                }
+            });
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 let m = manager.clone();
                 handle.spawn(async move {

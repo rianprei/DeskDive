@@ -50,7 +50,9 @@ pub fn jwt_claims(token: &str) -> Result<Value, ModelError> {
 
 /// Unix expiry from the `exp` claim, when present.
 pub fn jwt_exp(token: &str) -> Option<u64> {
-    jwt_claims(token).ok().and_then(|c| c.get("exp").and_then(Value::as_u64))
+    jwt_claims(token)
+        .ok()
+        .and_then(|c| c.get("exp").and_then(Value::as_u64))
 }
 
 /// Workspace headers the Codex backend derives from the access token JWT. A
@@ -72,7 +74,10 @@ pub fn account_headers(access_token: &str) -> BTreeMap<String, String> {
         .or_else(|| auth.get("chatgpt_compute_residency"))
         .and_then(Value::as_str);
     if let Some(residency) = residency {
-        headers.insert("x-openai-internal-codex-residency".to_string(), residency.to_string());
+        headers.insert(
+            "x-openai-internal-codex-residency".to_string(),
+            residency.to_string(),
+        );
     }
     headers
 }
@@ -132,7 +137,11 @@ pub async fn refresh_tokens(
         .unwrap_or(refresh_token)
         .to_string();
     let expires_at = jwt_exp(&access_token).unwrap_or_else(|| {
-        now_secs() + body.get("expires_in").and_then(Value::as_u64).unwrap_or(3600)
+        now_secs()
+            + body
+                .get("expires_in")
+                .and_then(Value::as_u64)
+                .unwrap_or(3600)
     });
     Ok(RefreshedTokens {
         access_token,
@@ -157,7 +166,13 @@ impl CodexCredentials {
     pub fn from_json(raw: &str) -> Result<Self, ModelError> {
         let v: Value = serde_json::from_str(raw)
             .map_err(|_| ModelError::Config("Codex credential is not valid JSON".into()))?;
-        let field = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let field = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
         let refresh_token = field("refresh_token");
         if refresh_token.is_empty() {
             return Err(ModelError::Config(
@@ -303,9 +318,14 @@ mod tests {
         let token = jwt(claims(1_900_000_000, "acct-123", "us"));
         assert_eq!(jwt_exp(&token), Some(1_900_000_000));
         let headers = account_headers(&token);
-        assert_eq!(headers.get("ChatGPT-Account-ID").map(String::as_str), Some("acct-123"));
         assert_eq!(
-            headers.get("x-openai-internal-codex-residency").map(String::as_str),
+            headers.get("ChatGPT-Account-ID").map(String::as_str),
+            Some("acct-123")
+        );
+        assert_eq!(
+            headers
+                .get("x-openai-internal-codex-residency")
+                .map(String::as_str),
             Some("us")
         );
     }
@@ -320,7 +340,9 @@ mod tests {
         }));
         let headers = account_headers(&token);
         assert_eq!(
-            headers.get("x-openai-internal-codex-residency").map(String::as_str),
+            headers
+                .get("x-openai-internal-codex-residency")
+                .map(String::as_str),
             Some("eu")
         );
     }
@@ -350,7 +372,10 @@ mod tests {
         assert!(token.starts_with("e."));
         assert!(persisted.lock().unwrap().is_empty(), "no refresh needed");
         assert!(manager.bearer().is_some());
-        assert_eq!(manager.headers().get("originator").map(String::as_str), Some("deskdive"));
+        assert_eq!(
+            manager.headers().get("originator").map(String::as_str),
+            Some("deskdive")
+        );
     }
 
     #[test]

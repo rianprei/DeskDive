@@ -952,7 +952,10 @@ async fn cancelling_during_review_recheck_cannot_leak_action_cues() {
     // visible Error for the user-denied reviewed action.
     let cues = hud.cues.lock().unwrap();
     assert_eq!(cues.len(), 1, "{cues:?}");
-    assert!(matches!(cues[0].kind, HudCueKind::Error(HudErrorKind::Action)));
+    assert!(matches!(
+        cues[0].kind,
+        HudCueKind::Error(HudErrorKind::Action)
+    ));
 }
 
 #[tokio::test]

@@ -944,12 +944,7 @@ async fn feedback_rejects_old_generations_and_sequences_and_cannot_edit_a_draft(
     assert!(hud.command.is_empty() && hud.animation.partial.is_empty());
     let expected = hud
         .renderer
-        .pill(
-            &PillState::Running,
-            hud.layout.as_ref().unwrap(),
-            "",
-            None,
-        )
+        .pill(&PillState::Running, hud.layout.as_ref().unwrap(), "", None)
         .unwrap();
     assert_eq!(hud.pill.as_ref().unwrap().data(), expected.data());
     assert_eq!(hud.scene.as_ref().unwrap().revision, 1);
@@ -1461,12 +1456,7 @@ async fn drag_is_discrete_on_full_frames_and_expires_with_phase() {
     assert!(!has_marks(hud.windows.canvas.as_ref().unwrap()));
     let expected = hud
         .renderer
-        .pill(
-            &PillState::Running,
-            hud.layout.as_ref().unwrap(),
-            "",
-            None,
-        )
+        .pill(&PillState::Running, hud.layout.as_ref().unwrap(), "", None)
         .unwrap();
     assert_eq!(hud.pill.as_ref().unwrap().data(), expected.data());
 }
@@ -2578,7 +2568,9 @@ fn dragging_pill_status_bar_moves_past_threshold_and_snaps_on_release() {
     let status = hud.layout.as_ref().unwrap().status;
     let drag_start = (start_bounds.x + status.x + 8, start_bounds.y + status.y + 8);
 
-    hud.windows.inputs.push(UiInput::Press(drag_start.0, drag_start.1));
+    hud.windows
+        .inputs
+        .push(UiInput::Press(drag_start.0, drag_start.1));
     // 2 px move stays below the 4 px drag threshold.
     hud.windows
         .inputs
@@ -2607,9 +2599,10 @@ fn dragging_pill_status_bar_moves_past_threshold_and_snaps_on_release() {
     .bounds;
     let snap_dx = bl.x - start_bounds.x + 10;
     let snap_dy = bl.y - start_bounds.y - 10;
-    hud.windows
-        .inputs
-        .push(UiInput::Release(drag_start.0 + snap_dx, drag_start.1 + snap_dy));
+    hud.windows.inputs.push(UiInput::Release(
+        drag_start.0 + snap_dx,
+        drag_start.1 + snap_dy,
+    ));
     hud.poll().unwrap();
     assert_eq!(hud.layout.as_ref().unwrap().bounds, bl);
     assert!(events.next().now_or_never().is_none());

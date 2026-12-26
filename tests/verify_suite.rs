@@ -724,8 +724,10 @@ async fn vla_bench_separates_handshake_wire_step_and_server_cache_evidence() {
 
 #[tokio::test]
 async fn named_grounder_comparison_reuses_a_real_frame_and_keeps_results_separate() {
-    let (a_url, a_requests) = fixture::http(vec![json!({"point":[0.0,0.5],"space":"normalized"})]).await;
-    let (b_url, b_requests) = fixture::http(vec![json!({"point":[0.01,0.5],"space":"normalized"})]).await;
+    let (a_url, a_requests) =
+        fixture::http(vec![json!({"point":[0.0,0.5],"space":"normalized"})]).await;
+    let (b_url, b_requests) =
+        fixture::http(vec![json!({"point":[0.01,0.5],"space":"normalized"})]).await;
     let a = motor::build(&profile("openai-grounding", Some(a_url)), None).unwrap();
     let b = motor::build(&profile("openai-grounding", Some(b_url)), None).unwrap();
     let tmp = tempfile::tempdir().unwrap();

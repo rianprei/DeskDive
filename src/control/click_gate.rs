@@ -219,7 +219,10 @@ pub fn audit_line(ts_unix: u64, req: &ClickRequest, decision: &Decision) -> Stri
         ts_unix,
         json_escape(&req.app.to_ascii_lowercase()),
         json_escape(&redact(req.label)),
-        req.x, req.y, kind, reason,
+        req.x,
+        req.y,
+        kind,
+        reason,
     )
 }
 

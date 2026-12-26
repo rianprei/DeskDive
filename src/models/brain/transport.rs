@@ -248,7 +248,10 @@ impl Transport {
     }
 
     pub fn post(&self, path: &str) -> RequestBuilder {
-        let builder = self.client.post(self.url(path)).headers(self.headers.clone());
+        let builder = self
+            .client
+            .post(self.url(path))
+            .headers(self.headers.clone());
         let Some(provider) = &self.dynamic_auth else {
             return builder;
         };

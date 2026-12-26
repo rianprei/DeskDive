@@ -34,7 +34,6 @@ impl From<&crate::config::ProviderConfig> for Vision {
     }
 }
 
-
 impl Vision {
     pub(in crate::models) fn validate(self) -> Result<Self, ModelError> {
         if self.vision_max_edge == 0
@@ -50,7 +49,6 @@ impl Vision {
         Ok(self)
     }
 }
-
 
 #[derive(Clone, Copy)]
 struct Span {

@@ -482,9 +482,9 @@ impl From<&crate::config::AppConfig> for ControlConfig {
                 .unwrap_or_default(),
             review_policy: app.review_policy().map(Arc::new),
             click_gate: app.click.as_ref().map(|click| {
-                click_wiring::SharedClickGate(Arc::new(Mutex::new(
-                    click_gate::ClickGate::new(click.gate_config()),
-                )))
+                click_wiring::SharedClickGate(Arc::new(Mutex::new(click_gate::ClickGate::new(
+                    click.gate_config(),
+                ))))
             }),
             click_audit_path: app.click.as_ref().and_then(|click| click.audit_file()),
             ..Self::from(&app.control)

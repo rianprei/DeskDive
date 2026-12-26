@@ -239,9 +239,7 @@ impl Owner {
         });
         let hud_auto = config.hud_auto;
         let wake = wake::WakeGate::new(config.wake_enabled, &config.wake_words);
-        let tts_pt_br = Arc::new(AtomicBool::new(
-            config.locale == crate::i18n::Locale::PtBr,
-        ));
+        let tts_pt_br = Arc::new(AtomicBool::new(config.locale == crate::i18n::Locale::PtBr));
         // One speaking truth: queue.is_speaking() is the source; its
         // transitions mirror into the SpeakingFlag and HUD Speaking cues.
         let speaking_flag = SpeakingFlag::default();
@@ -262,11 +260,8 @@ impl Owner {
                 });
             })
         };
-        let tts_gate = dialogue::new_tts_gate(
-            &config.wake_words,
-            tts_pt_br.clone(),
-            on_speaking_change,
-        );
+        let tts_gate =
+            dialogue::new_tts_gate(&config.wake_words, tts_pt_br.clone(), on_speaking_change);
         Self {
             outcomes: broadcast::channel(16).0,
             budget,
@@ -828,12 +823,14 @@ impl Owner {
             || (self.status.state == Listening
                 && self.takeover_until.is_some_and(|until| event.at <= until));
         let is_motion = matches!(event.kind, InputKind::Motion { .. });
-        let generic_key =
-            matches!(&event.kind, InputKind::Key { key, .. } if key == "Key");
+        let generic_key = matches!(&event.kind, InputKind::Key { key, .. } if key == "Key");
         // Input that can be the submit itself: Enter, pointer, scroll.
         // Any other key is a deliberate takeover even inside the grace.
         let submit_input = is_motion
-            || matches!(event.kind, InputKind::Button { .. } | InputKind::Scroll { .. })
+            || matches!(
+                event.kind,
+                InputKind::Button { .. } | InputKind::Scroll { .. }
+            )
             || matches!(&event.kind, InputKind::Key { key, .. }
                 if key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return"));
         let takeover = match event.kind {
@@ -908,10 +905,7 @@ impl Owner {
                     && self
                         .submit_grace_until
                         .is_some_and(|until| event.at <= until))
-                    || (generic_key
-                        && self
-                            .key_grace_until
-                            .is_some_and(|until| event.at <= until)))
+                    || (generic_key && self.key_grace_until.is_some_and(|until| event.at <= until)))
             {
                 return;
             }
@@ -1732,8 +1726,7 @@ impl Owner {
                     scene.shapes.clear();
                 } else {
                     let frame = work.before().await?;
-                    let base =
-                        source_bounds(&work.capture_request, &frame).unwrap_or(frame.bounds);
+                    let base = source_bounds(&work.capture_request, &frame).unwrap_or(frame.bounds);
                     canvas::append(&mut scene, changes, &frame, base)?;
                 }
                 work.wait(work.overlay.present_hud(scene.clone(), context))

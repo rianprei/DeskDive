@@ -25,10 +25,9 @@ use x11rb::{
         xinput::{self, ConnectionExt as _, Device, XIEventMask as Mask},
         xproto::{
             AtomEnum, ChangeWindowAttributesAux, ClipOrdering, ColormapAlloc, ConfigureWindowAux,
-            ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, Gcontext,
-            GrabMode, GrabStatus, KeyButMask, NotifyMode, PixmapWrapper, PropMode, Rectangle,
-            StackMode, Visualid,
-            Window, WindowClass,
+            ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, Gcontext, GrabMode,
+            GrabStatus, KeyButMask, NotifyMode, PixmapWrapper, PropMode, Rectangle, StackMode,
+            Visualid, Window, WindowClass,
         },
     },
     rust_connection::RustConnection,
@@ -782,7 +781,6 @@ impl Windows {
         }
     }
 
-
     /// Reads the WM's currently active window from root `_NET_ACTIVE_WINDOW`.
     fn active_window(&self) -> Option<Window> {
         let reply = self
@@ -813,9 +811,7 @@ impl Windows {
         let data: [u8; 20] = [
             2, 0, 0, 0, // source: window
             0, 0, 0, 0, // timestamp: CurrentTime
-            0, 0, 0, 0,
-            0, 0, 0, 0,
-            0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         ];
         let msg = x11rb::protocol::xproto::ClientMessageEvent {
             response_type: x11rb::protocol::xproto::CLIENT_MESSAGE_EVENT,
@@ -864,9 +860,8 @@ impl Windows {
             &attrs,
         )?
         .check()?;
-        let intern = |name: &[u8]| -> XResult<u32> {
-            Ok(c.intern_atom(false, name)?.reply()?.atom)
-        };
+        let intern =
+            |name: &[u8]| -> XResult<u32> { Ok(c.intern_atom(false, name)?.reply()?.atom) };
         // WM_HINTS: InputHint set and input=1, so the WM focuses it.
         c.change_property32(
             PropMode::REPLACE,
@@ -901,8 +896,14 @@ impl Windows {
         let protos = intern(b"WM_PROTOCOLS")?;
         let delete = intern(b"WM_DELETE_WINDOW")?;
         let take = intern(b"WM_TAKE_FOCUS")?;
-        c.change_property32(PropMode::REPLACE, id, protos, AtomEnum::ATOM, &[delete, take])?
-            .check()?;
+        c.change_property32(
+            PropMode::REPLACE,
+            id,
+            protos,
+            AtomEnum::ATOM,
+            &[delete, take],
+        )?
+        .check()?;
         c.map_window(id)?.check()?;
         c.flush()?;
         Ok(id)
@@ -1137,7 +1138,11 @@ impl Windows {
                     // focus steal must not kill it while the user types.
                     self.focus_retries = 0;
                     self.last_key_at = Some(Instant::now());
-                    tracing::info!("[hud-focus] KeyPress kbd keycode={} sym={:x}", e.detail, sym);
+                    tracing::info!(
+                        "[hud-focus] KeyPress kbd keycode={} sym={:x}",
+                        e.detail,
+                        sym
+                    );
                     match sym {
                         keyboard::RETURN | 0xff8d => inputs.push(UiInput::Enter),
                         keyboard::BACKSPACE => inputs.push(UiInput::Backspace),

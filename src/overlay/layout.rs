@@ -556,8 +556,14 @@ impl PillLayout {
                 BottomLeft,
                 BottomRight,
             ] {
-                let target =
-                    Self::anchor_bounds_for(host, bounds.width, bounds.height, scale, top_offset, anchor);
+                let target = Self::anchor_bounds_for(
+                    host,
+                    bounds.width,
+                    bounds.height,
+                    scale,
+                    top_offset,
+                    anchor,
+                );
                 let dx = px - target.x;
                 let dy = py - target.y;
                 if dx.abs() <= snap_px && dy.abs() <= snap_px {
@@ -1118,15 +1124,8 @@ mod tests {
         );
         assert_eq!(snapped, HudPlacement::Anchor(HudAnchor::TopRight));
 
-        let custom = PillLayout::placement_from_origin(
-            host,
-            tr,
-            1.0,
-            DEFAULT_TOP_OFFSET,
-            400,
-            300,
-            true,
-        );
+        let custom =
+            PillLayout::placement_from_origin(host, tr, 1.0, DEFAULT_TOP_OFFSET, 400, 300, true);
         assert!(matches!(custom, HudPlacement::Custom { .. }));
         let custom_bounds = PillLayout::with_options(
             &s,

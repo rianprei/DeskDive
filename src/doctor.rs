@@ -502,7 +502,6 @@ async fn display(
     request: CaptureRequest,
     _wayland_monitor: bool,
 ) -> Result<(), super::Error> {
-
     #[cfg(target_os = "linux")]
     let (desktop, x11_desktop, xwayland, xwayland_server): (
         std::sync::Arc<dyn DesktopBackend>,

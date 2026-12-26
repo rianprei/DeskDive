@@ -1148,7 +1148,6 @@ async fn pointer_actions_map_a_point_in_the_observed_monitor_frame() {
     assert_eq!(after_move, after_click, "move and click map the same point");
 }
 
-
 #[tokio::test]
 async fn desktop_act_rejects_an_invalid_inspect_region_before_capturing() {
     let io = Arc::new(Harness::default());
@@ -1451,7 +1450,11 @@ async fn hud_handoff_keeps_the_typed_command_for_the_mcp_host() {
     assert!(replies[2]["result"]["structuredContent"]["hud_command"].is_null());
     // A finished turn is ready again: taking the command did not end it.
     let replies = exchange(&control, &[call(4, "session_finish", json!({}))]).await;
-    assert!(replies[0]["result"].get("error").is_none(), "{}", replies[0]);
+    assert!(
+        replies[0]["result"].get("error").is_none(),
+        "{}",
+        replies[0]
+    );
     let status = control.status().await.unwrap();
     assert!(!status.client_busy);
     assert_eq!(status.state, SessionState::Ready);

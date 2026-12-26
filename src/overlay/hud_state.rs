@@ -138,7 +138,6 @@ impl SpeakingFlag {
     pub fn is_speaking(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
-
 }
 
 impl SpeakingSource for SpeakingFlag {

@@ -762,7 +762,11 @@ async fn attached_prompt_negotiates_report_and_never_replays_on_legacy() {
             (Some(CommandOutcome::Completed), expected_text)
         );
         let seen = peer.seen.lock().unwrap();
-        assert_eq!(seen.len(), 2, "exactly one prompt, never replayed: {seen:?}");
+        assert_eq!(
+            seen.len(),
+            2,
+            "exactly one prompt, never replayed: {seen:?}"
+        );
         if prompt_reply {
             assert!(matches!(
                 &seen[1],

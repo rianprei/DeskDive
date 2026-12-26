@@ -521,9 +521,7 @@ impl<D: Driver> Action<'_, D> {
                     self.set(Held::Button(*button), true)?;
                     let pressed = Instant::now();
                     next_press = pressed + Duration::from_millis(50);
-                    let held = self
-                        .wait_until(pressed + Duration::from_millis(hold))
-                        .await;
+                    let held = self.wait_until(pressed + Duration::from_millis(hold)).await;
                     self.set(Held::Button(*button), false)?;
                     held?;
                 }

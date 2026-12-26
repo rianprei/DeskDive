@@ -114,14 +114,15 @@ impl WakeGate {
         }
         let tokens: Vec<&str> = text.split_whitespace().collect();
         let words: Vec<String> = tokens.iter().map(|t| normalize(t)).collect();
-        let matched = find_phrase(&words, HELLO, &self.words).is_some()
-            || strip(&self.words, text).is_some();
+        let matched =
+            find_phrase(&words, HELLO, &self.words).is_some() || strip(&self.words, text).is_some();
         // Two-token exact name ("Desk Dive, ...") as in find_phrase.
         let matched = matched
             || (words.len() >= 2
-                && self.words.iter().any(|name| {
-                    format!("{}{}", words[0], words[1]) == normalize(name)
-                }));
+                && self
+                    .words
+                    .iter()
+                    .any(|name| format!("{}{}", words[0], words[1]) == normalize(name)));
         if matched {
             self.awake = true;
         }

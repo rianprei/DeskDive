@@ -1236,8 +1236,7 @@ fn grounding_cache_verifies_bytes_and_evicts_the_least_recent_hit() {
 
 #[tokio::test]
 async fn locate_reuses_same_frame_and_rebinds_cached_roi_until_pixels_change() {
-    let (url, requests) =
-        fixture::http(vec![
+    let (url, requests) = fixture::http(vec![
         json!({"point":[1.,0.],"space":"normalized"}),
         json!({"point":[0.,0.],"space":"normalized"}),
     ])
@@ -1304,7 +1303,8 @@ async fn grounding_publishes_ambiguous_points_in_source_order_without_guessing()
 
 #[tokio::test]
 async fn grounding_reserves_only_cache_misses_and_respects_cancellation_budget() {
-    let (url, requests) = fixture::http(vec![json!({"point":[0.2,0.4],"space":"normalized"})]).await;
+    let (url, requests) =
+        fixture::http(vec![json!({"point":[0.2,0.4],"space":"normalized"})]).await;
     let model = motor::build(&profile("openai-grounding", Some(url)), None).unwrap();
     let mut context = ctx();
     let run = |query: &str, context| {

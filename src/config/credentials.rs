@@ -268,7 +268,6 @@ impl CredentialsStore for EnvFileStore {
         Some(self.path.clone())
     }
 
-
     fn resolve(
         &self,
         provider: &ProviderConfig,
