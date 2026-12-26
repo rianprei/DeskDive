@@ -1653,13 +1653,14 @@ impl Owner {
 
     /// Feed a transcript to the wake gate. Returns the command text to use, or
     /// `None` when the transcript is background speech or only a hello/bye phrase.
-    /// Partials never change the gate state; only committed finals do.
+    /// A partial may open the gate early (mid-utterance wake snapshot) but
+    /// never produces or closes a command; only committed finals do.
     fn hear(&mut self, text: &str, committed: bool) -> Option<String> {
         if !self.config.wake_enabled {
             return Some(text.to_string());
         }
         if !committed {
-            // Partials are display only: they never change the gate state.
+            self.wake.hear_partial(text);
             return Some(
                 super::wake::strip(&self.config.wake_words, text)
                     .unwrap_or(text)

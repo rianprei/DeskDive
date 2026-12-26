@@ -245,9 +245,31 @@ impl VoiceGate {
 
 enum Segment {
     Start,
+    /// Mid-utterance snapshot for wake detection; never commits a command.
+    Snapshot(Pcm),
     Early(Pcm),
     Retract,
     Commit(Pcm),
+}
+
+/// End-of-speech pause actually required. A clean utterance (voiced at
+/// least 400 ms, peak at least 8x the noise floor, trailing quiet back
+/// near the floor) may end at `fast`; anything else keeps `silence` so a
+/// low-SNR command is not cut at an internal pause. Frente-6 battery
+/// (docs/frente6-wake-medicao.md): no utterance split in 50 battery items.
+fn silence_needed(
+    voiced: usize,
+    peak: f32,
+    quiet_peak: f32,
+    floor: f32,
+    silence: usize,
+    fast: usize,
+) -> usize {
+    if voiced >= RATE * 2 / 5 && peak >= 8.0 * floor && quiet_peak <= 1.5 * floor {
+        fast.min(silence)
+    } else {
+        silence
+    }
 }
 
 fn segments(
@@ -258,13 +280,24 @@ fn segments(
     output(ctx, move |events| async move {
         let mut gate = VoiceGate::new();
         gate.controlled = policy.is_some();
-        let (early, silence, minimum, check) = policy.map_or((SILENCE, SILENCE, 0, None), |cfg| {
-            (cfg.early, cfg.silence, cfg.minimum, cfg.check)
-        });
+        let (early, silence, fast_silence, snapshot_voiced, minimum, check) =
+            policy.map_or((SILENCE, SILENCE, SILENCE, 0, 0, None), |cfg| {
+                (
+                    cfg.early,
+                    cfg.silence,
+                    cfg.fast_silence,
+                    cfg.snapshot_voiced,
+                    cfg.minimum,
+                    cfg.check,
+                )
+            });
         let mut block = Vec::with_capacity(BLOCK);
         let mut speculative = false;
         let mut overflow = false;
         let mut voiced = 0;
+        let mut peak = 0.0f32;
+        let mut quiet_peak = 0.0f32;
+        let mut snapshot_done = false;
         let mut frame = Vec::new().into_iter();
         loop {
             let mut eof = false;
@@ -272,7 +305,7 @@ fn segments(
                 if let Some(sample) = frame.next() {
                     block.push(sample);
                     if gate.in_speech
-                        && [early, silence].contains(&(gate.quiet + block.len()))
+                        && [early, silence, fast_silence].contains(&(gate.quiet + block.len()))
                         && block_level(&block).0 < 2.0 * gate.floor
                     {
                         break;
@@ -299,6 +332,9 @@ fn segments(
                     }
                 }
                 voiced = pending;
+                peak = level;
+                quiet_peak = 0.0;
+                snapshot_done = false;
                 gate.samples.extend(gate.pre_roll.drain(..));
                 if voiced >= minimum {
                     events.emit(Segment::Start).await?;
@@ -307,9 +343,12 @@ fn segments(
             gate.samples.extend_from_slice(&block);
             if level < 2.0 * gate.floor {
                 gate.quiet += block.len();
+                quiet_peak = quiet_peak.max(level);
             } else {
                 let previous = voiced;
                 voiced += block.len() - padding;
+                peak = peak.max(level);
+                quiet_peak = 0.0;
                 if previous < minimum && voiced >= minimum {
                     events.emit(Segment::Start).await?;
                 }
@@ -320,8 +359,22 @@ fn segments(
                 }
             }
             block.clear();
+            // Wake snapshot: once per utterance, while still speaking, so
+            // the wake phrase is transcribed during the command instead of
+            // after it. The committed final still comes from Early/Commit.
+            if snapshot_voiced > 0
+                && !snapshot_done
+                && !overflow
+                && gate.quiet == 0
+                && voiced >= snapshot_voiced
+            {
+                snapshot_done = true;
+                events.emit(Segment::Snapshot(gate.samples.clone())).await?;
+            }
             let full = gate.samples.len() >= MAX_SAMPLES;
-            let pause = gate.quiet >= silence && check.is_none_or(|test| test(&gate.samples));
+            let needed =
+                silence_needed(voiced, peak, quiet_peak, gate.floor, silence, fast_silence);
+            let pause = gate.quiet >= needed && check.is_none_or(|test| test(&gate.samples));
             gate.in_speech = !pause;
             // A file can flush at EOF or roll over at the WAV limit. Neither
             // boundary authorizes a live command. Drop an oversized utterance
@@ -420,6 +473,10 @@ impl Speech for Transcriber {
             // Each speculative stream owns one revision. Dropping it cancels
             // the HTTP request and discards its buffered deltas together.
             let mut active: Option<Output<SpeechEvent>> = None;
+            // Snapshot transcription runs beside the speculative one; its
+            // result is only ever a Partial (wake detection), never the
+            // committed final, and Commit drops it.
+            let mut snapshot: Option<Output<SpeechEvent>> = None;
             let mut text = None;
             loop {
                 tokio::select! {
@@ -427,6 +484,7 @@ impl Speech for Transcriber {
                     chunk = chunks.next() => match chunk.transpose()? {
                         None => return Ok(()),
                         Some(Segment::Start) => events.emit(SpeechEvent::SpeechStarted).await?,
+                        Some(Segment::Snapshot(samples)) => snapshot = Some(request(samples)),
                         Some(Segment::Early(samples)) => active = Some(request(samples)),
                         Some(Segment::Retract) => {
                             active = None;
@@ -434,6 +492,7 @@ impl Speech for Transcriber {
                             events.emit(SpeechEvent::Partial(String::new())).await?;
                         }
                         Some(Segment::Commit(samples)) => {
+                            snapshot = None;
                             if let Some(done) = text.take() {
                                 events.emit(SpeechEvent::Final(done)).await?;
                                 events.emit(SpeechEvent::SpeechEnded).await?;
@@ -454,6 +513,19 @@ impl Speech for Transcriber {
                         Some(Ok(partial)) => events.emit(partial).await?,
                         // Retry a failed speculative upload only at commit.
                         Some(Err(_)) | None => active = None,
+                    },
+                    result = async { snapshot.as_mut().unwrap().next().await }, if snapshot.is_some() => match result {
+                        // Wake detection only: a snapshot final is a partial,
+                        // and its SpeechEnded must not end the utterance.
+                        Some(Ok(SpeechEvent::Final(done))) => {
+                            snapshot = None;
+                            events.emit(SpeechEvent::Partial(done)).await?;
+                        }
+                        Some(Ok(SpeechEvent::Partial(partial))) => {
+                            events.emit(SpeechEvent::Partial(partial)).await?
+                        }
+                        Some(Ok(_)) => {}
+                        Some(Err(_)) | None => snapshot = None,
                     }
                 }
             }
@@ -526,7 +598,35 @@ fn multipart(
 
 #[cfg(test)]
 mod tests {
-    use super::stream_rejected;
+    use super::{RATE, silence_needed, stream_rejected};
+
+    #[test]
+    fn adaptive_silence_only_shortens_clean_loud_utterances() {
+        let (silence, fast) = (RATE * 600 / 1000, RATE * 350 / 1000);
+        // Clean loud: 400 ms+ voiced, peak 20x floor, quiet back at floor.
+        assert_eq!(
+            silence_needed(RATE / 2, 3200.0, 160.0, 160.0, silence, fast),
+            fast
+        );
+        // Short, quiet, or noisy-tail utterances keep the full pause.
+        assert_eq!(
+            silence_needed(RATE / 4, 3200.0, 0.0, 160.0, silence, fast),
+            silence
+        );
+        assert_eq!(
+            silence_needed(RATE / 2, 800.0, 0.0, 160.0, silence, fast),
+            silence
+        );
+        assert_eq!(
+            silence_needed(RATE / 2, 3200.0, 400.0, 160.0, silence, fast),
+            silence
+        );
+        // Fast never exceeds the configured silence.
+        assert_eq!(
+            silence_needed(RATE / 2, 3200.0, 0.0, 160.0, fast, silence),
+            fast
+        );
+    }
 
     #[test]
     fn retry_only_recognized_http_statuses_with_or_without_details() {

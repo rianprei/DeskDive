@@ -101,6 +101,13 @@ pub type TurnCheck = fn(&[i16]) -> bool;
 struct CapturePolicy {
     early: usize,
     silence: usize,
+    /// Shorter end-of-speech pause allowed only on a clean, loud utterance
+    /// (see segments()); `silence` remains the fallback for low SNR.
+    fast_silence: usize,
+    /// Voiced samples after which a snapshot is transcribed mid-utterance so
+    /// a wake phrase is known before the command ends. 0 disables it;
+    /// only set when wake words are required.
+    snapshot_voiced: usize,
     minimum: usize,
     check: Option<TurnCheck>,
     // When wake is required, only a verified local recognizer can take PCM.
@@ -137,6 +144,8 @@ pub fn open_with_turncheck(
     let policy = CapturePolicy {
         early: samples(config.early_asr_ms),
         silence: samples(config.min_silence_ms),
+        fast_silence: samples(config.min_silence_ms.min(350)),
+        snapshot_voiced: if config.wake_enabled { samples(900) } else { 0 },
         minimum: samples(config.min_speech_ms),
         check,
         local_only,
