@@ -61,3 +61,36 @@ pub(super) fn rebase(
         .collect::<Result<Vec<_>, DesktopError>>()
         .map_err(ControlError::from)
 }
+
+/// Presented shapes with the reference rectangle they were drawn against,
+/// so HUD repaints after a later capture keep them on the same monitor.
+pub(super) struct Annotations {
+    pub bounds: Rect,
+    pub shapes: Vec<OverlayShape>,
+}
+
+pub(super) fn append(
+    scene: &mut crate::overlay::Scene,
+    changes: Vec<OverlayShape>,
+    frame: &Observation,
+    base: Rect,
+) -> Result<(), ControlError> {
+    if scene.shapes.is_empty() {
+        scene.bounds = base;
+        scene.shapes = rebase(changes, frame.bounds, base)?;
+    } else if scene.bounds == base {
+        scene.shapes.extend(rebase(changes, frame.bounds, base)?);
+    } else {
+        // A scene has one reference rectangle. Preserve each batch's pixel
+        // centers when combining annotations from different captures by
+        // mapping both through desktop pixels (falling back to the new
+        // frame's source bounds when no monitor layout is known).
+        let desktop = crate::desktop::CoordinateMapper::new(frame.monitors.clone())
+            .and_then(|mapper| mapper.bounds(None))
+            .unwrap_or(base);
+        scene.shapes = rebase(std::mem::take(&mut scene.shapes), scene.bounds, desktop)?;
+        scene.shapes.extend(rebase(changes, frame.bounds, desktop)?);
+        scene.bounds = desktop;
+    }
+    Ok(())
+}

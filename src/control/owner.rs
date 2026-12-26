@@ -54,7 +54,7 @@ enum Completion {
     Observed(Reply<Observation>, Result<Observation, ControlError>),
     Annotated(
         Destination,
-        Result<Vec<OverlayShape>, ControlError>,
+        Result<Option<canvas::Annotations>, ControlError>,
         Option<ResultMsg>,
     ),
 }
@@ -110,7 +110,7 @@ pub(super) struct Owner {
     overlay: Arc<dyn Overlay>,
     audio: Option<Arc<dyn AudioBackend>>,
     models: ModelBundle,
-    shapes: Vec<OverlayShape>,
+    annotations: Option<canvas::Annotations>,
     last_escape: Option<InputEvent>,
     takeover_until: Option<Instant>,
     /// Physical input right after a local submit (the Enter key, the click
@@ -255,7 +255,7 @@ impl Owner {
             overlay,
             audio,
             models,
-            shapes: Vec::new(),
+            annotations: None,
             last_escape: None,
             takeover_until: None,
             submit_grace_until: None,
@@ -980,12 +980,19 @@ impl Owner {
             Terminated => PillState::Terminated,
         };
         // The reference rectangle is only used by canvas shapes after a capture.
-        // Crops keep their source monitor/desktop rectangle so annotations stay
-        // anchored to the same desktop pixels across crop changes.
+        // Annotations keep the reference rectangle they were drawn against;
+        // otherwise crops keep their source monitor/desktop rectangle so
+        // shapes stay anchored to the same desktop pixels across repaints.
         let bounds = self
-            .last
+            .annotations
             .as_ref()
-            .map(|o| source_bounds(&self.capture_request, o).unwrap_or(o.bounds))
+            .map(|a| a.bounds)
+            .or_else(|| {
+                self.last
+                    .as_ref()
+                    .map(|o| source_bounds(&self.capture_request, o).unwrap_or(o.bounds))
+            })
+            .or_else(|| self.client_observation.as_ref().map(|o| o.bounds))
             .unwrap_or(Rect {
                 x: 0,
                 y: 0,
@@ -995,7 +1002,11 @@ impl Owner {
         Scene {
             revision: self.status.scene_revision,
             bounds,
-            shapes: self.shapes.clone(),
+            shapes: self
+                .annotations
+                .as_ref()
+                .map(|a| a.shapes.clone())
+                .unwrap_or_default(),
             pill,
         }
     }
@@ -1069,8 +1080,10 @@ impl Owner {
                         preview.clone().into_iter().collect()
                     };
                     let mut scene = self.scene();
-                    scene.bounds =
-                        source_bounds(&work.capture_request, frame).unwrap_or(frame.bounds);
+                    if scene.shapes.is_empty() {
+                        scene.bounds =
+                            source_bounds(&work.capture_request, frame).unwrap_or(frame.bounds);
+                    }
                     let context = self.hud_context();
                     self.active_command = reply.active_tool();
                     self.job = Some(Box::pin(async move {
@@ -1157,8 +1170,8 @@ impl Owner {
                 let _ = reply.send(result);
             }
             Completion::Annotated(reply, result, receipt) => {
-                let result = result.map(|shapes| {
-                    self.shapes = shapes;
+                let result = result.map(|annotations| {
+                    self.annotations = annotations;
                     self.status.scene_revision += 1;
                     receipt.unwrap_or_else(|| self.ack())
                 });
@@ -1635,27 +1648,24 @@ impl Owner {
         let mut scene = self.scene();
         let context = self.hud_context();
         scene.revision += 1;
-        if changes.is_empty() {
-            scene.shapes.clear();
-        }
         let mut work = self.work_for(&reply);
         self.active_command = reply.active_tool();
         self.job = Some(Box::pin(async move {
             let result = async {
-                if !changes.is_empty() {
+                if changes.is_empty() {
+                    scene.shapes.clear();
+                } else {
                     let frame = work.before().await?;
-                    let base = source_bounds(&work.capture_request, &frame).unwrap_or(frame.bounds);
-                    let changes = canvas::rebase(changes, frame.bounds, base)?;
-                    if scene.bounds != base {
-                        scene.shapes =
-                            canvas::rebase(std::mem::take(&mut scene.shapes), scene.bounds, base)?;
-                        scene.bounds = base;
-                    }
-                    scene.shapes.extend(changes);
+                    let base =
+                        source_bounds(&work.capture_request, &frame).unwrap_or(frame.bounds);
+                    canvas::append(&mut scene, changes, &frame, base)?;
                 }
                 work.wait(work.overlay.present_hud(scene.clone(), context))
                     .await?;
-                Ok(scene.shapes)
+                Ok((!scene.shapes.is_empty()).then_some(canvas::Annotations {
+                    bounds: scene.bounds,
+                    shapes: scene.shapes,
+                }))
             }
             .await;
             (work, Completion::Annotated(reply, result, receipt))

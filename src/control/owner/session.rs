@@ -353,7 +353,7 @@ impl Owner {
         self.last = None;
         self.client_observation = None;
         self.client_capture_request = None;
-        self.shapes.clear();
+        self.annotations = None;
         let drained = self.drain_cancelled(true, cause).await;
         self.record_outcome(if state == Terminated {
             CommandOutcome::Stopped

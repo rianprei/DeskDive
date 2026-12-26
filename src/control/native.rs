@@ -1,6 +1,7 @@
 //! Fixed native launchers only. Never pass model text to a command interpreter
 //! or let a child inherit the MCP transport.
 #[cfg(target_os = "linux")]
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -188,7 +189,7 @@ fn linux_app_roots() -> Vec<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn app_name_score(name: &str, query: &str) -> Option<u8> {
+fn app_name_score(name: &str, query: &str) -> Option<(u8, usize)> {
     let name = name
         .trim()
         .trim_matches(|c| c == '"' || c == '\'')
@@ -196,26 +197,31 @@ fn app_name_score(name: &str, query: &str) -> Option<u8> {
     if name.is_empty() {
         return None;
     }
-    if name == query {
-        return Some(0);
-    }
-    if let Some(rest) = name.strip_prefix(query)
+    // Exact, then prefix, then substring; shortest matched name breaks ties.
+    let rank = if name == query {
+        0
+    } else if let Some(rest) = name.strip_prefix(query)
         && (rest.starts_with(' ') || rest.starts_with('(') || rest.starts_with('-'))
     {
-        return Some(1);
-    }
-    if let Some(rest) = query.strip_prefix(&name)
-        && rest.starts_with(' ')
+        1
+    } else if name.starts_with(query)
+        || query
+            .strip_prefix(&name)
+            .is_some_and(|rest| rest.starts_with(' '))
     {
-        return Some(2);
-    }
-    None
+        2
+    } else if name.contains(query) {
+        3
+    } else {
+        return None;
+    };
+    Some((rank, name.len()))
 }
 
 #[cfg(target_os = "linux")]
-fn consider_app_score(best: &mut Option<u8>, value: &str, query: &str, weight: u8) {
-    if let Some(score) = app_name_score(value, query) {
-        let score = score.saturating_add(weight);
+fn consider_app_score(best: &mut Option<(u8, usize)>, value: &str, query: &str, weight: u8) {
+    if let Some((rank, len)) = app_name_score(value, query) {
+        let score = (rank.saturating_add(weight), len);
         if best.is_none_or(|current| score < current) {
             *best = Some(score);
         }
@@ -223,13 +229,15 @@ fn consider_app_score(best: &mut Option<u8>, value: &str, query: &str, weight: u
 }
 
 #[cfg(target_os = "linux")]
-fn desktop_entry_score(path: &Path, id: &str, query: &str) -> Option<u8> {
+fn desktop_entry_score(path: &Path, id: &str, query: &str, desktops: &str) -> Option<(u8, usize)> {
     let text = std::fs::read_to_string(path).ok()?;
     let mut best = None;
     consider_app_score(&mut best, id, query, 0);
     let mut kind = "";
     let mut hidden = false;
     let mut no_display = false;
+    let mut only_show_in = String::new();
+    let mut not_show_in = String::new();
     let mut in_entry = false;
     for line in text.lines() {
         let line = line.trim();
@@ -249,6 +257,8 @@ fn desktop_entry_score(path: &Path, id: &str, query: &str) -> Option<u8> {
             "Type" => kind = value,
             "Hidden" => hidden = value.eq_ignore_ascii_case("true"),
             "NoDisplay" => no_display = value.eq_ignore_ascii_case("true"),
+            "OnlyShowIn" => only_show_in = value.to_owned(),
+            "NotShowIn" => not_show_in = value.to_owned(),
             "Name" => consider_app_score(&mut best, value, query, 0),
             "GenericName" => consider_app_score(&mut best, value, query, 3),
             "Keywords" => {
@@ -269,7 +279,18 @@ fn desktop_entry_score(path: &Path, id: &str, query: &str) -> Option<u8> {
             _ => {}
         }
     }
-    if hidden || no_display || (!kind.is_empty() && kind != "Application") {
+    // Entries shown only on other desktops (or hidden on this one) are not
+    // launch candidates here, matching XDG_CURRENT_DESKTOP semantics.
+    let lists_current = |list: &str| {
+        list.split(';')
+            .any(|d| !d.is_empty() && desktops.split(':').any(|c| c == d))
+    };
+    if hidden
+        || no_display
+        || (!kind.is_empty() && kind != "Application")
+        || (!only_show_in.is_empty() && !lists_current(&only_show_in))
+        || lists_current(&not_show_in)
+    {
         return None;
     }
     best
@@ -280,8 +301,10 @@ fn scan_desktop_dir(
     root: &Path,
     dir: &Path,
     query: &str,
+    desktops: &str,
     depth: u8,
-    best: &mut Option<(u8, String)>,
+    seen: &mut HashSet<String>,
+    best: &mut Option<(u8, usize, String)>,
 ) {
     if depth > 4 {
         return;
@@ -289,10 +312,12 @@ fn scan_desktop_dir(
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
+    // Sorted order so ties are stable across filesystems.
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+    for path in paths {
         if path.is_dir() {
-            scan_desktop_dir(root, &path, query, depth + 1, best);
+            scan_desktop_dir(root, &path, query, desktops, depth + 1, seen, best);
             continue;
         }
         if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("desktop") {
@@ -308,17 +333,25 @@ fn scan_desktop_dir(
         if id.is_empty() || id.starts_with('-') || id.contains(char::is_control) {
             continue;
         }
-        let Some(score) = desktop_entry_score(&path, &id, query) else {
+        // As in XDG lookup, the first directory that defines an id owns it:
+        // a user entry (even Hidden=true) shadows the system one.
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let Some((rank, len)) = desktop_entry_score(&path, &id, query, desktops) else {
             continue;
         };
-        if best.as_ref().is_none_or(|(current, _)| score < *current) {
-            *best = Some((score, id));
+        if best
+            .as_ref()
+            .is_none_or(|(current, current_len, _)| (rank, len) < (*current, *current_len))
+        {
+            *best = Some((rank, len, id));
         }
     }
 }
 
 #[cfg(target_os = "linux")]
-fn find_app_in_roots(roots: &[PathBuf], target: &str) -> Option<String> {
+fn find_app_in_roots(roots: &[PathBuf], target: &str, desktops: &str) -> Option<String> {
     let query = target
         .trim()
         .trim_matches(|c| c == '"' || c == '\'')
@@ -326,16 +359,19 @@ fn find_app_in_roots(roots: &[PathBuf], target: &str) -> Option<String> {
     if query.is_empty() {
         return None;
     }
+    let mut seen = HashSet::new();
     let mut best = None;
     for root in roots {
-        scan_desktop_dir(root, root, &query, 0, &mut best);
+        scan_desktop_dir(root, root, &query, desktops, 0, &mut seen, &mut best);
     }
-    best.map(|(_, id)| id)
+    best.map(|(_, _, id)| id)
 }
 
 #[cfg(target_os = "linux")]
 fn linux_app_id(target: &str) -> Option<String> {
-    find_app_in_roots(&linux_app_roots(), target)
+    // gtk-launch needs a desktop entry id, not the name users see.
+    let desktops = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    find_app_in_roots(&linux_app_roots(), target, &desktops)
 }
 
 pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlError> {
@@ -765,23 +801,76 @@ mod tests {
         .unwrap();
         let roots = [apps];
         assert_eq!(
-            find_app_in_roots(&roots, "Brave").as_deref(),
+            find_app_in_roots(&roots, "Brave", "KDE").as_deref(),
             Some("brave-origin-nightly")
         );
         assert_eq!(
-            find_app_in_roots(&roots, "brave origin (nightly)").as_deref(),
+            find_app_in_roots(&roots, "brave origin (nightly)", "KDE").as_deref(),
             Some("brave-origin-nightly")
         );
         assert_eq!(
-            find_app_in_roots(&roots, "org.example.Editor").as_deref(),
+            find_app_in_roots(&roots, "org.example.Editor", "KDE").as_deref(),
             Some("org.example.Editor")
         );
         assert_eq!(
-            find_app_in_roots(&roots, "Example Editor").as_deref(),
+            find_app_in_roots(&roots, "Example Editor", "KDE").as_deref(),
             Some("org.example.Editor")
         );
-        assert_eq!(find_app_in_roots(&roots, "Hidden App"), None);
-        assert_eq!(find_app_in_roots(&roots, "Firefox"), None);
+        assert_eq!(find_app_in_roots(&roots, "Hidden App", "KDE"), None);
+        assert_eq!(find_app_in_roots(&roots, "Firefox", "KDE"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_launch_app_skips_entries_not_shown_on_current_desktop() {
+        // Upstream #265 semantics on the local resolver: OnlyShowIn/NotShowIn
+        // filtering, substring/prefix ranking, and first-directory shadowing.
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user/applications");
+        let system = dir.path().join("system/applications");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(&system).unwrap();
+        let entry = |name: &str, extra: &str| {
+            format!("[Desktop Entry]\nType=Application\nName={name}\n{extra}Exec=/usr/bin/app\n")
+        };
+        std::fs::write(
+            system.join("org.gnome.Calculator.desktop"),
+            entry("Calculator", "OnlyShowIn=GNOME;"),
+        )
+        .unwrap();
+        std::fs::write(
+            system.join("org.kde.kcalc.desktop"),
+            entry("KCalc", "OnlyShowIn=KDE;"),
+        )
+        .unwrap();
+        std::fs::write(
+            system.join("notes.desktop"),
+            entry("Notes", "NotShowIn=KDE;"),
+        )
+        .unwrap();
+        std::fs::write(system.join("shadowed.desktop"), entry("Shadowed", "")).unwrap();
+        std::fs::write(
+            user.join("shadowed.desktop"),
+            entry("Shadowed", "Hidden=true\n"),
+        )
+        .unwrap();
+        let roots = [user, system];
+        // Calculator is GNOME-only, so on KDE the substring/prefix match is KCalc via "calc".
+        assert_eq!(
+            find_app_in_roots(&roots, "calc", "KDE").as_deref(),
+            Some("org.kde.kcalc")
+        );
+        assert_eq!(
+            find_app_in_roots(&roots, "Calculator", "GNOME").as_deref(),
+            Some("org.gnome.Calculator")
+        );
+        assert_eq!(find_app_in_roots(&roots, "Notes", "KDE"), None);
+        assert_eq!(
+            find_app_in_roots(&roots, "Notes", "GNOME").as_deref(),
+            Some("notes")
+        );
+        // The hidden user entry owns the id and removes the system one.
+        assert_eq!(find_app_in_roots(&roots, "Shadowed", "KDE"), None);
     }
 
     #[test]
