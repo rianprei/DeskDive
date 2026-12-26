@@ -98,6 +98,35 @@ impl WakeGate {
             Heard::Ignored
         }
     }
+
+    /// Wake on a partial (mid-utterance snapshot) transcript. Only the
+    /// sleeping->awake transition happens here: no command is produced
+    /// and no goodbye is honoured, so a truncated snapshot can open the
+    /// gate early but can never execute or close it. The committed final
+    /// still goes through `hear`. Deliberately stricter than `hear`: no
+    /// fuzzy leading name, because a truncated snapshot of "Escreve isso"
+    /// transcribes as "Descreve isso", within edit distance 2 of the wake
+    /// word (frente-6 battery FP). A near-miss partial simply waits for
+    /// the fuzzy final.
+    pub(super) fn hear_partial(&mut self, text: &str) -> bool {
+        if !self.enabled || self.awake {
+            return false;
+        }
+        let tokens: Vec<&str> = text.split_whitespace().collect();
+        let words: Vec<String> = tokens.iter().map(|t| normalize(t)).collect();
+        let matched = find_phrase(&words, HELLO, &self.words).is_some()
+            || strip(&self.words, text).is_some();
+        // Two-token exact name ("Desk Dive, ...") as in find_phrase.
+        let matched = matched
+            || (words.len() >= 2
+                && self.words.iter().any(|name| {
+                    format!("{}{}", words[0], words[1]) == normalize(name)
+                }));
+        if matched {
+            self.awake = true;
+        }
+        matched
+    }
 }
 
 /// Index just past the name, if a greeting is directly followed by it.
@@ -335,6 +364,27 @@ mod tests {
         assert_eq!(g.hear("Desculpe."), Heard::Ignored);
         assert_eq!(g.hear("Oi, desculpe!"), Heard::Ignored);
         assert!(g.sleeping());
+    }
+
+    #[test]
+    fn partial_snapshot_wakes_but_never_executes_or_sleeps() {
+        let mut g = WakeGate::new(true, &["deskdive".into()]);
+        assert!(!g.hear_partial("Desculpe, abre"));
+        // Truncated-snapshot false friend: fuzzy would match, partial must not.
+        assert!(!g.hear_partial("Descreve isso aqui para..."));
+        assert!(!g.hear_partial("edskdive, responde"));
+        assert!(g.sleeping());
+        // Truncated mid-command snapshot still opens the gate.
+        assert!(g.hear_partial("DeskDive, abri..."));
+        assert!(!g.sleeping());
+        // Already awake: no-op, and a partial goodbye cannot close it.
+        assert!(!g.hear_partial("Ciao DeskDive"));
+        assert!(!g.sleeping());
+        // The committed final is what produces the command.
+        assert_eq!(
+            g.hear("DeskDive, abre o navegador"),
+            Heard::Command("abre o navegador".into())
+        );
     }
 
     #[test]

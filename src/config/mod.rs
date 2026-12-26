@@ -222,7 +222,7 @@ impl Default for ControlSettings {
             pacing: ActionPacing::default(),
             wake_enabled: false,
             wake_words: Vec::new(),
-            early_asr_ms: 250,
+            early_asr_ms: 150,
             min_silence_ms: 600,
             min_speech_ms: 100,
             speech_min_floor: None,
