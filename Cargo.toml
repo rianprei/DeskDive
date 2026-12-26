@@ -50,6 +50,7 @@ unicode-width = "0.2.3"
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 bitflags = { version = "2", optional = true }

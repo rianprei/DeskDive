@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, env, fmt, fs, path::Path, sync::Arc};
 
 use futures::{FutureExt, future::BoxFuture};
 use url::Url;
+use zeroize::Zeroize;
 
 use super::{
     BrainPlan, Check, Ctx, Decider, DecisionPlan, EnginePresetId, LocalDecider, ModelBundle,
@@ -114,6 +115,12 @@ fn validate(profile: &ProfileConfig) -> Result<(), ModelError> {
 }
 
 struct Secret(String);
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

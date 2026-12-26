@@ -20,6 +20,7 @@ use tokio_tungstenite::{
     },
 };
 use url::Url;
+use zeroize::Zeroizing;
 
 use crate::models::{Ctx, ModelError, Output};
 
@@ -182,11 +183,13 @@ impl Transport {
         let base = parse_endpoint(endpoint)?;
         let mut headers = HeaderMap::new();
         if let Some(key) = key {
-            let raw = if header == "authorization" {
+            // The formatted credential copy is wiped on drop; the
+            // HeaderValue itself is marked sensitive below.
+            let raw = Zeroizing::new(if header == "authorization" {
                 format!("Bearer {key}")
             } else {
                 key.to_owned()
-            };
+            });
             let mut value = HeaderValue::from_str(&raw)
                 .map_err(|_| ModelError::Config("Invalid API key format".into()))?;
             value.set_sensitive(true);
@@ -252,7 +255,9 @@ impl Transport {
         let Some(token) = provider() else {
             return builder;
         };
-        match HeaderValue::from_str(&format!("Bearer {token}")) {
+        let token = Zeroizing::new(token);
+        let raw = Zeroizing::new(format!("Bearer {}", token.as_str()));
+        match HeaderValue::from_str(&raw) {
             Ok(mut value) => {
                 value.set_sensitive(true);
                 builder.header(HeaderName::from_static("authorization"), value)
