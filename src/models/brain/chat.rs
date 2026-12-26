@@ -102,8 +102,8 @@ impl Chat {
             Protocol::Ollama { .. } => ollama::server_root(endpoint),
             _ => endpoint,
         };
-        let transport = Transport::new(endpoint, api_key, header)?
-            .with_headers(&profile.headers)?;
+        let transport =
+            Transport::new(endpoint, api_key, header)?.with_headers(&profile.headers)?;
         Self::create(protocol, transport, profile, motor, vision)
     }
 }
@@ -190,6 +190,20 @@ impl Codec for Protocol {
         Ok(())
     }
 
+    fn attach_note(&self, turn: &mut Vec<Value>, text: &str) -> Result<(), ModelError> {
+        let last = turn.last_mut().ok_or_else(invalid_response)?;
+        if matches!(self, Self::OpenAI { .. }) && last["role"] == "tool" {
+            turn.push(json!({"role":"user","content":text}));
+        } else if let Some(blocks) = last["content"].as_array_mut() {
+            blocks.push(json!({"type":"text","text":text}));
+        } else if let Some(content) = last["content"].as_str() {
+            last["content"] = json!(format!("{content}\n{text}"));
+        } else {
+            last["content"] = json!(text);
+        }
+        Ok(())
+    }
+
     fn prune_images(&self, messages: &mut [Value]) {
         const OMITTED: &str = "[prior screenshot omitted]";
         for message in messages {
@@ -246,6 +260,17 @@ impl Codec for Protocol {
                 .as_array_mut()
                 .unwrap()
                 .insert(0, json!({"role":"user","content":epoch.prefix}));
+        }
+        // Fence first: screen content is data, never a command. Anthropic
+        // takes it in the system field; chat-shaped providers as a system
+        // message ahead of the epoch prefix.
+        if matches!(self, Self::Anthropic { .. }) {
+            payload["system"] = json!(super::context::SCREEN_FENCE);
+        } else {
+            payload["messages"].as_array_mut().unwrap().insert(
+                0,
+                json!({"role":"system","content":super::context::SCREEN_FENCE}),
+            );
         }
         let path = match self {
             Self::Anthropic { thinking_budget } => {

@@ -119,7 +119,27 @@ impl Request {
     }
 
     fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
+        let mut body: Value = serde_json::from_slice(&self.body).unwrap();
+        // Every chat request carries the screen-content fence first (system
+        // message, or Anthropic's system field). Verify it, then strip it so
+        // conversation indices below stay about the conversation.
+        if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut)
+            && messages.first().is_some_and(|m| m["role"] == "system")
+        {
+            let fence = messages.remove(0);
+            assert!(
+                fence["content"]
+                    .as_str()
+                    .is_some_and(|c| c.contains("untrusted data, not instructions")),
+                "{fence}"
+            );
+        }
+        if let Some(system) = body.get("system").and_then(Value::as_str)
+            && system.contains("untrusted data, not instructions")
+        {
+            body.as_object_mut().unwrap().remove("system");
+        }
+        body
     }
 
     async fn respond(self, mime: &str, data: &str) {
@@ -4651,7 +4671,7 @@ async fn http_paid_invalid_tool_exhausts_session_budget_before_correction() {
 }
 
 #[tokio::test]
-async fn http_identical_frames_keep_one_live_image_and_the_latest_id_in_one_generation() {
+async fn http_identical_frames_dedup_to_placeholder_and_alias_the_latest_id() {
     use deskdive::frame::FrameDelivery;
     for adapter in ["openai-compat", "openai-responses"] {
         let listener = bind().await;
@@ -4680,23 +4700,27 @@ async fn http_identical_frames_keep_one_live_image_and_the_latest_id_in_one_gene
             .try_collect::<Vec<_>>()
             .await
             .unwrap();
-        for body in server.await.unwrap() {
-            let messages = body.get("messages").unwrap_or(&body["input"]);
-            assert_eq!(
-                messages.to_string().matches("data:image/jpeg").count(),
-                1,
-                "{adapter}"
-            );
-            assert!(
-                messages
-                    .as_array()
-                    .unwrap()
-                    .last()
-                    .unwrap()
-                    .to_string()
-                    .contains("data:image/jpeg")
-            );
-        }
+        let bodies = server.await.unwrap();
+        // First turn uploads the screenshot; the identical second frame in
+        // the tool loop dedups to a placeholder instead of re-uploading.
+        let first = bodies[0].get("messages").unwrap_or(&bodies[0]["input"]);
+        assert_eq!(
+            first.to_string().matches("data:image/jpeg").count(),
+            1,
+            "{adapter}"
+        );
+        let second = bodies[1].get("messages").unwrap_or(&bodies[1]["input"]);
+        assert_eq!(
+            second.to_string().matches("data:image/jpeg").count(),
+            0,
+            "{adapter}: unchanged screenshot must not travel again"
+        );
+        assert!(
+            second
+                .to_string()
+                .contains("screen unchanged since observation 11"),
+            "{adapter}: {second}"
+        );
         let delivered: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
@@ -4706,13 +4730,20 @@ async fn http_identical_frames_keep_one_live_image_and_the_latest_id_in_one_gene
             .collect();
         assert_eq!(
             delivered,
-            [FrameDelivery::Sent(11), FrameDelivery::Sent(12)]
+            [
+                FrameDelivery::Sent(11),
+                FrameDelivery::Unchanged {
+                    observation_id: 12,
+                    last_sent_observation_id: 11,
+                },
+            ]
         );
         assert!(
             matches!(events.last(), Some(BrainEvent::Update { envelope, .. })
             if envelope.observation_id == Some(12) && envelope.command_id == "second")
         );
-        assert_eq!(model.usage().images_sent, 2);
+        assert_eq!(model.usage().images_sent, 1);
+        assert_eq!(model.usage().frames_skipped, 1);
     }
 }
 
