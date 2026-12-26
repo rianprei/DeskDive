@@ -619,7 +619,7 @@ fn speak_piper(text: &str) -> bool {
         return false;
     }
     let text = text.to_string();
-    eprintln!("[tts] piper voice={voice_sel}");
+    let _ = writeln!(std::io::stderr(), "[tts] piper voice={voice_sel}");
     std::thread::spawn(move || {
         let mut piper = match std::process::Command::new(&bin)
             .args(["--model", &model, "--output-raw"])
@@ -729,7 +729,10 @@ impl Owner {
             }
         }
         let voice = if pt_br { "pt-br" } else { "en" };
-        eprintln!("[tts] espeak-ng voice={voice}");
+        let _ = std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!("[tts] espeak-ng voice={voice}\n"),
+        );
         let spawned = std::process::Command::new("espeak-ng")
             .args(["-v", voice, "-s", "165", "--", &text])
             .stdin(std::process::Stdio::null())

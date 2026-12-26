@@ -1577,13 +1577,12 @@ async fn run_dev_keeps_trace_on_stderr_and_reply_on_stdout() {
     run_text_prompt(true).await;
 }
 
+/// Writes a config in `home` for a loopback Brain that answers one "hello".
 #[cfg(target_os = "linux")]
-async fn run_text_prompt(dev: bool) {
-    use std::{process::Stdio, time::Duration};
+async fn ready_brain(home: &std::path::Path) -> (std::path::PathBuf, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let home = tempfile::tempdir().unwrap();
-    let file = home.path().join("routes.toml");
+    let file = home.join("routes.toml");
     std::fs::write(
         &file,
         format!(
@@ -1630,6 +1629,14 @@ endpoint = "http://{}/v1"
         );
         client.write_all(stream.as_bytes()).await.unwrap();
     });
+    (file, server)
+}
+
+#[cfg(target_os = "linux")]
+async fn run_text_prompt(dev: bool) {
+    use std::{process::Stdio, time::Duration};
+    let home = tempfile::tempdir().unwrap();
+    let (file, server) = ready_brain(home.path()).await;
     let child = tokio::process::Command::new(BIN)
         .kill_on_drop(true)
         .args([
@@ -1663,6 +1670,55 @@ endpoint = "http://{}/v1"
     if dev {
         assert!(stderr.contains("reply I am ready."), "{stderr}");
     }
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        "I am ready."
+    );
+    server.await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn standalone_run_survives_a_closed_stderr() {
+    use std::{process::Stdio, time::Duration};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let home = tempfile::tempdir().unwrap();
+    let (file, server) = ready_brain(home.path()).await;
+    let mut child = tokio::process::Command::new(BIN)
+        .kill_on_drop(true)
+        .args(["run", "--text-only", "--headless", "--locale", "en"])
+        .arg("--config")
+        .arg(file)
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DESKDIVE_SESSION")
+        .env_remove("MISSING_MIC_KEY")
+        .env("HOME", home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = tokio::time::timeout(Duration::from_secs(8), async {
+        let mut stderr = BufReader::new(child.stderr.take().unwrap()).lines();
+        while !stderr
+            .next_line()
+            .await
+            .unwrap()
+            .expect("the session must start")
+            .starts_with("Type a command")
+        {}
+        // The initial state line follows the hint.
+        stderr.next_line().await.unwrap().unwrap();
+        drop(stderr);
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(b"hello\n").await.unwrap();
+        drop(input);
+        child.wait_with_output().await.unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(output.stdout).unwrap().trim(),
         "I am ready."
