@@ -1238,6 +1238,7 @@ impl Owner {
             capture_request: self.capture_request.clone(),
             client_frame: false,
             last: self.last.clone(),
+            review_policy: self.config.review_policy.clone(),
         }
     }
 

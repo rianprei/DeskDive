@@ -4,6 +4,7 @@ use crate::{
     control::{ActionPacing, ControlConfig, ControlValidation, ExecutionMode},
     desktop::Rect,
     models::{ModelError, ProfileConfig, RoutingConfig},
+    review_policy::{Mode as ReviewMode, ReviewPolicy, ReviewPolicyConfig},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -91,6 +92,10 @@ pub struct AppConfig {
     pub memory: MemoryConfig,
     #[serde(default)]
     pub uplinks: BTreeMap<String, UplinkConfig>,
+    /// `[review]` ReviewPolicy section. `None` (section absent) keeps
+    /// the existing admission gate exactly as it was; `Some` opts in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewPolicyConfig>,
 }
 
 impl Default for AppConfig {
@@ -103,6 +108,7 @@ impl Default for AppConfig {
             ui: UiSettings::default(),
             memory: MemoryConfig::default(),
             uplinks: BTreeMap::new(),
+            review: None,
         }
     }
 }
@@ -619,9 +625,17 @@ pub struct ResolvedRole {
 pub(crate) fn is_v1(doc: &toml_edit::DocumentMut) -> bool {
     !doc.contains_key("profiles")
         && !doc.contains_key("verify_roi")
-        && (["version", "providers", "control", "ui", "memory", "uplinks"]
-            .iter()
-            .any(|key| doc.contains_key(key))
+        && ([
+            "version",
+            "providers",
+            "control",
+            "ui",
+            "memory",
+            "uplinks",
+            "review",
+        ]
+        .iter()
+        .any(|key| doc.contains_key(key))
             || doc
                 .get("routing")
                 .and_then(toml_edit::Item::as_table_like)
@@ -652,6 +666,12 @@ impl AppConfig {
     pub fn validate(&self) -> Result<(), ModelError> {
         if self.version.is_some_and(|v| v != 1) {
             return Err(invalid("Unsupported configuration version"));
+        }
+        // A bad [review] section fails the load, never silently drops
+        // a denied/excluded rule the user wrote.
+        if let Some(review) = &self.review {
+            ReviewPolicy::from_config(review.clone())
+                .map_err(|e| invalid(&format!("Invalid review policy: {e}")))?;
         }
         ControlValidation::model_timeout_secs(self.control.model_timeout_secs)
             .map_err(|_| invalid("model_timeout_secs must be positive"))?;
@@ -712,6 +732,23 @@ impl AppConfig {
         }
         crate::models::RoutePlan::resolve(self, &crate::models::Catalog::builtin())?;
         Ok(())
+    }
+
+    /// Validated runtime policy, or `None` when `[review]` is absent
+    /// (the admission gate then behaves exactly as before). Configs
+    /// loaded from disk are validated in `validate`; a hand-built
+    /// invalid section fails closed to deny-all instead of silently
+    /// dropping the user's denied/excluded rules.
+    pub fn review_policy(&self) -> Option<ReviewPolicy> {
+        self.review.clone().map(|review| {
+            ReviewPolicy::from_config(review).unwrap_or_else(|_| {
+                ReviewPolicy::from_config(ReviewPolicyConfig {
+                    default_mode: ReviewMode::Deny,
+                    ..ReviewPolicyConfig::default()
+                })
+                .expect("deny-all review policy is valid")
+            })
+        })
     }
 
     pub fn active_provider(
@@ -799,7 +836,8 @@ impl Serialize for AppConfig {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::{ser::Error, ser::SerializeStruct};
         self.validate().map_err(S::Error::custom)?;
-        let mut state = serializer.serialize_struct("AppConfig", 7)?;
+        let fields = 7 + usize::from(self.review.is_some());
+        let mut state = serializer.serialize_struct("AppConfig", fields)?;
         state.serialize_field("version", &self.version)?;
         state.serialize_field("providers", &self.providers)?;
         state.serialize_field("routing", &self.routing)?;
@@ -807,6 +845,78 @@ impl Serialize for AppConfig {
         state.serialize_field("ui", &self.ui)?;
         state.serialize_field("memory", &self.memory)?;
         state.serialize_field("uplinks", &self.uplinks)?;
+        if let Some(review) = &self.review {
+            state.serialize_field("review", review)?;
+        }
         state.end()
+    }
+}
+
+#[cfg(test)]
+mod review_config_tests {
+    use super::*;
+    use crate::review_policy::{ActionKind, ActionRequest, AppIdentity, Verdict};
+
+    #[test]
+    fn absent_review_section_means_no_policy_and_no_serialized_section() {
+        // Zero-change contract: without [review] the gate is never
+        // consulted, and saving must not invent the section.
+        let app = AppConfig::from_toml_str("version = 1\n[routing]\n").unwrap();
+        assert_eq!(app.review, None);
+        assert!(app.review_policy().is_none());
+        let saved = toml::to_string(&app).unwrap();
+        assert!(!saved.contains("review"), "{saved}");
+        assert_eq!(AppConfig::from_toml_str(&saved).unwrap(), app);
+        assert!(AppConfig::default().review_policy().is_none());
+    }
+
+    #[test]
+    fn present_review_section_parses_validates_and_roundtrips() {
+        let source = "version = 1\n[routing]\n[review]\ndefault = \"confirm\"\n".to_owned()
+            + "denied_apps = [\"keepassxc\"]\nexcluded_apps = [\"signal\"]\n"
+            + "[review.actions]\nclick = \"auto\"\nshell = \"deny\"\n"
+            + "[review.apps]\nfirefox = \"auto\"\n"
+            + "[review.app_actions.firefox]\ntype_text = \"confirm\"\n";
+        let app = AppConfig::from_toml_str(&source).unwrap();
+        let policy = app.review_policy().expect("[review] present");
+        assert_eq!(
+            policy
+                .evaluate(&ActionRequest::click(AppIdentity::new("keepassxc")))
+                .verdict,
+            Verdict::Deny
+        );
+        assert!(policy.is_excluded(&AppIdentity::new("signal")));
+        assert_eq!(
+            policy
+                .evaluate(&ActionRequest::new(
+                    ActionKind::Shell,
+                    Some(AppIdentity::new("kitty")),
+                ))
+                .verdict,
+            Verdict::Deny
+        );
+        let saved = toml::to_string(&app).unwrap();
+        assert!(saved.contains("[review]"), "{saved}");
+        assert_eq!(AppConfig::from_toml_str(&saved).unwrap(), app);
+    }
+
+    #[test]
+    fn invalid_review_section_fails_the_load() {
+        // Unknown action name: validated by ReviewPolicy::from_config.
+        let bad_action = "version = 1\n[routing]\n[review.actions]\nclik = \"auto\"\n";
+        assert!(AppConfig::from_toml_str(bad_action).is_err());
+        // Unknown field inside [review]: deny_unknown_fields.
+        let bad_field = "version = 1\n[routing]\n[review]\nclik = \"auto\"\n";
+        assert!(AppConfig::from_toml_str(bad_field).is_err());
+        // Empty app pattern.
+        let bad_pattern = "version = 1\n[routing]\n[review]\ndenied_apps = [\"  \"]\n";
+        assert!(AppConfig::from_toml_str(bad_pattern).is_err());
+        // [review] marks the file as v1 even when [routing] carries
+        // no v1-only key and no other v1 section is present.
+        let marked = AppConfig::from_toml_str(
+            "[routing]\nspeech = \"disabled\"\n[review]\ndefault = \"deny\"\n",
+        )
+        .unwrap();
+        assert!(marked.review.is_some());
     }
 }

@@ -144,3 +144,25 @@ hud_scale = 1.0
 # Select it with: deskdive provider route brain muse-bridge
 # Roll back to the Codex brain with:
 #   deskdive provider route brain openai-codex
+
+# --- Optional [review] action policy (absent = existing gate unchanged) ---
+# Per action/app: auto (skip HUD), confirm (HUD review), deny (block).
+# denied_apps beats every rule; excluded_apps also skips capture/context.
+# Destructive actions (shell/file_delete/close_app) never auto-run
+# unless allow_auto_destructive = true. StepConfirm/destructive-label
+# floors still apply over an auto rule.
+# [review]
+# default = "confirm"
+# denied_apps = ["keepassxc", "*bank*"]
+# excluded_apps = ["signal"]
+# allow_auto_destructive = false
+#
+# [review.actions]
+# scroll = "auto"
+# shell = "deny"
+#
+# [review.apps]
+# firefox = "auto"
+#
+# [review.app_actions.firefox]
+# type_text = "confirm"

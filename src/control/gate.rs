@@ -661,6 +661,13 @@ pub(super) fn requires_review(update: &Update) -> bool {
     }
 }
 
+/// Typed text that reads as a shell command (same detection as the
+/// review floor above). Lets the `[review]` policy classify it as a
+/// shell action instead of plain typing.
+pub(super) fn shell_like_text(update: &Update) -> bool {
+    matches!(update, Update::Ready(Action::Text(text)) if shell(text) || has_control_key(text) || ansi_c_spells_command(text))
+}
+
 pub(super) fn summary(update: &Update) -> String {
     let detail = match update {
         Update::Block(block) => format!("Run {} steps", block.steps().len()),

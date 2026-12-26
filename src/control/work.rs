@@ -27,6 +27,8 @@ pub(super) struct Work {
     /// Client captures return to their own slot and never become Brain feedback.
     pub client_frame: bool,
     pub last: Option<Observation>,
+    /// `[review]` policy shared with the owner; `None` = no policy.
+    pub review_policy: Option<Arc<crate::review_policy::ReviewPolicy>>,
 }
 
 // A sequence of inconclusive tool results must not drive an unbounded
@@ -48,6 +50,28 @@ impl VerifyBudget {
         }
         self.misses >= 3
     }
+}
+
+/// Reason carried by the error that replaces a capture of an
+/// `excluded_apps` foreground app. The frame is dropped at the
+/// capture boundary, before it can reach Brain context, the HUD or
+/// an MCP client; callers that can proceed without a frame (a text
+/// turn) match on this to skip capture instead of failing.
+pub(super) const EXCLUDED_CAPTURE_REASON: &str = "review_policy excluded_app: capture skipped";
+
+pub(super) fn is_excluded_capture_error(error: &ControlError) -> bool {
+    matches!(error, ControlError::InvalidRequest(reason) if reason == EXCLUDED_CAPTURE_REASON)
+}
+
+/// Target-app identity from an observation: the active window's
+/// app/class identifier, never its title (spoofable).
+pub(super) fn app_identity(observation: &Observation) -> Option<crate::review_policy::AppIdentity> {
+    observation
+        .active_window
+        .as_ref()
+        .and_then(|window| window.app.clone())
+        .filter(|app| !app.trim().is_empty())
+        .map(crate::review_policy::AppIdentity::new)
 }
 
 impl Work {
@@ -104,6 +128,20 @@ impl Work {
             self.ctx.cancellation_token.cancel();
             return Err(ModelError::DeadlineExceeded.into());
         }
+        // `[review]` excluded_apps: when the last known foreground app
+        // is excluded, do not capture at all. (A guarded capture never
+        // stores such a frame, so this only fires on a frame that
+        // arrived by another route; failing closed is correct there.)
+        if let Some(policy) = &self.review_policy
+            && policy.has_excluded_apps()
+            && self
+                .last
+                .as_ref()
+                .and_then(app_identity)
+                .is_some_and(|id| policy.is_excluded(&id))
+        {
+            return Err(ControlError::InvalidRequest(EXCLUDED_CAPTURE_REASON.into()));
+        }
         let observe = async {
             self.wait(self.overlay.hide_for_capture()).await?;
             self.wait(self.desktop.observe(request)).await
@@ -121,6 +159,24 @@ impl Work {
         match result {
             Ok(observation) => {
                 restored?;
+                // `[review]` excluded_apps: the foreground identity is
+                // only known from the observation itself (the backend
+                // trait has no pre-capture active-window query), so the
+                // check sits at the capture boundary: an excluded frame
+                // is dropped here and never reaches context/HUD/MCP.
+                if let Some(policy) = &self.review_policy
+                    && policy.has_excluded_apps()
+                    && let Some(id) = app_identity(&observation)
+                    && policy.is_excluded(&id)
+                {
+                    let request = crate::review_policy::ActionRequest::new(
+                        crate::review_policy::ActionKind::Screenshot,
+                        Some(id),
+                    );
+                    let (_, audit) = policy.evaluate_audited(&request);
+                    tracing::info!("{audit}");
+                    return Err(ControlError::InvalidRequest(EXCLUDED_CAPTURE_REASON.into()));
+                }
                 Ok(observation)
             }
             Err(ControlError::Model(ModelError::Cancelled))

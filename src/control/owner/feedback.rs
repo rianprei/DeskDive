@@ -53,6 +53,7 @@ pub(super) struct ActionFeedback {
     motor: Arc<dyn Motor>,
     cues: Feedback,
     state: Arc<Mutex<ActionState>>,
+    review_policy: Option<Arc<crate::review_policy::ReviewPolicy>>,
 }
 
 type Point = (i32, i32);
@@ -132,6 +133,7 @@ impl ActionFeedback {
             motor: work.motor.clone(),
             cues,
             state: Arc::new(Mutex::new(state)),
+            review_policy: work.review_policy.clone(),
         });
         work.desktop = observer.clone();
         work.motor = observer;
@@ -268,6 +270,17 @@ impl DesktopBackend for ActionFeedback {
                 }
             }
             let observation = self.desktop.observe(request).await?;
+            // `[review]` excluded_apps: continuous-motor frames bypass
+            // Work::capture, so the same boundary check applies here.
+            if let Some(policy) = &self.review_policy
+                && policy.has_excluded_apps()
+                && let Some(id) = super::super::work::app_identity(&observation)
+                && policy.is_excluded(&id)
+            {
+                return Err(DesktopError::Unavailable(
+                    super::super::work::EXCLUDED_CAPTURE_REASON.into(),
+                ));
+            }
             self.state.lock().unwrap().remember(&observation);
             Ok(observation)
         })
