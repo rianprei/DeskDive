@@ -18,6 +18,7 @@ use zbus::{Fd, OwnedVariant, Variant};
 
 mod hyprland;
 mod input;
+mod window;
 
 use super::kwin::{self, LogicalOutput};
 use super::*;
@@ -54,6 +55,8 @@ struct Plasma {
     outputs: Vec<LogicalOutput>,
     monitors: Vec<WaylandMonitor>,
     tool: CaptureTool,
+    /// Only KWin answers window lookups.
+    windows: Option<window::Windows>,
 }
 
 /// `observe` runs on a clone. The Hyprland monitor list is copied, so one
@@ -1469,6 +1472,7 @@ impl WaylandDesktop {
                 outputs,
                 monitors,
                 tool: CaptureTool::Grim,
+                windows: None,
             })));
         }
         Ok(CaptureSession::Single {
@@ -1495,6 +1499,7 @@ impl WaylandDesktop {
                 outputs,
                 monitors,
                 tool: CaptureTool::KWin,
+                windows: window::Windows::start().ok(),
             }))),
             Err(error) if kwin_error_is_unavailable(&error) => {
                 Self::kwin_fallback(error, Some((watcher, outputs)))
@@ -1532,6 +1537,7 @@ impl WaylandDesktop {
                 outputs,
                 monitors,
                 tool,
+                windows: None,
             })))
         } else {
             Ok(CaptureSession::Single {
@@ -1661,15 +1667,34 @@ impl Driver for WaylandDesktop {
     }
 
     fn active_window(&self) -> Result<Option<WindowInfo>, DesktopError> {
-        let Some((hyprland, monitors)) = self.hyprland_snapshot() else {
-            return Ok(None);
-        };
         // Which window has focus is context, not something an observation
         // should fail over.
-        Ok(hyprland.active_window(&monitors).unwrap_or_else(|e| {
-            tracing::debug!("active window unavailable: {e}");
-            None
-        }))
+        if let Some((hyprland, monitors)) = self.hyprland_snapshot() {
+            return Ok(hyprland.active_window(&monitors).unwrap_or_else(|e| {
+                tracing::debug!("active window unavailable: {e}");
+                None
+            }));
+        }
+        // KWin answers through a short-lived script (observation only; hybrid
+        // mode overrides this with None). Clone the handle and monitors so
+        // the blocking sample never holds the capture lock.
+        let plasma = {
+            let session = self.capture.lock().unwrap();
+            match &*session {
+                CaptureSession::Plasma(plasma) => plasma
+                    .windows
+                    .clone()
+                    .map(|windows| (windows, plasma.monitors.clone())),
+                CaptureSession::Single { .. } | CaptureSession::Portal(_) => None,
+            }
+        };
+        let Some((windows, monitors)) = plasma else {
+            return Ok(None);
+        };
+        Ok(windows
+            .sample()
+            .and_then(|sample| sample.active)
+            .map(|window| window.info(&monitors)))
     }
     fn pointer(&self) -> Result<Option<(i32, i32, bool, bool)>, DesktopError> {
         match &self.input {
