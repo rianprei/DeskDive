@@ -1,6 +1,6 @@
 //! Argument checks only. Admission and desktop state belong to the owner.
 
-use super::{Action, ActionBlock, ControlError, Update};
+use super::{Action, ActionBlock, ActionBlockStep, ControlError, Update};
 use crate::{
     desktop::{NormPoint, Rect},
     models::Target,
@@ -170,6 +170,9 @@ impl ControlValidation {
     }
 
     pub fn action_block(block: &ActionBlock) -> Result<(), ControlError> {
+        if block.is_workflow() {
+            return Self::workflow_block(block);
+        }
         require(
             (1..=ActionBlock::MAX_STEPS).contains(&block.steps().len()),
             "Expected 1 to 3 steps",
@@ -178,6 +181,62 @@ impl ControlValidation {
             .steps()
             .iter()
             .try_for_each(|step| Self::action(&step.clone().into()))
+    }
+
+    /// workflow_v1 limits (adapted from upstream): a longer batch, but
+    /// every step is tighter than a single desktop_act.
+    fn workflow_block(block: &ActionBlock) -> Result<(), ControlError> {
+        require(
+            (1..=ActionBlock::WORKFLOW_MAX_STEPS).contains(&block.steps().len()),
+            "Expected 1 to 12 workflow steps",
+        )?;
+        let mut text_scalars = 0usize;
+        let mut total_wait_ms = 0u64;
+        let mut has_effect = false;
+        for step in block.steps() {
+            Self::action(&step.clone().into())?;
+            match step {
+                ActionBlockStep::Move { .. } => {}
+                ActionBlockStep::Wait { ms } => {
+                    require(
+                        *ms <= ActionBlock::WORKFLOW_MAX_WAIT_MS,
+                        "workflow wait must be at most 1000 ms per step",
+                    )?;
+                    total_wait_ms = total_wait_ms.saturating_add(*ms);
+                }
+                ActionBlockStep::Click { count, .. } => {
+                    has_effect = true;
+                    require(
+                        (1..=ActionBlock::WORKFLOW_MAX_CLICK_COUNT).contains(count),
+                        "workflow click count must be in [1,3]",
+                    )?;
+                }
+                ActionBlockStep::Scroll { .. } => has_effect = true,
+                ActionBlockStep::TypeText { text } => {
+                    has_effect = true;
+                    text_scalars += text.chars().count();
+                }
+                ActionBlockStep::PressKey { chord } => {
+                    has_effect = true;
+                    require(
+                        chord.len() <= ActionBlock::WORKFLOW_MAX_CHORD_KEYS,
+                        "workflow chord must have at most 8 keys",
+                    )?;
+                }
+            }
+        }
+        require(
+            text_scalars <= ActionBlock::WORKFLOW_MAX_TEXT_SCALARS,
+            "workflow text must total at most 256 characters",
+        )?;
+        require(
+            total_wait_ms <= ActionBlock::WORKFLOW_MAX_TOTAL_WAIT_MS,
+            "workflow waits must total at most 2000 ms",
+        )?;
+        require(
+            has_effect || !block.require_effect(),
+            "workflow needs at least one effect step",
+        )
     }
 }
 

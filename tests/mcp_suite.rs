@@ -1820,3 +1820,214 @@ async fn guide_mcp_keeps_annotations_on_the_drawn_monitor() {
     exchange(&control, &[draw(4)]).await;
     assert_eq!(centers(), [(-960, 837), (1280, 720)]);
 }
+
+#[tokio::test]
+async fn workflow_batches_steps_with_checkpoint_and_return_observation() {
+    let io = Arc::new(Harness::default());
+    io.progress_on_apply.store(true, Ordering::Relaxed);
+    let control = io.start().await;
+    let steps = json!([
+        {"type_text":{"text":"a"}},
+        {"wait":{"ms":1}},
+        {"type_text":{"text":"b"}},
+        {"press_key":{"chord":["Tab"]}},
+        {"move":{"target":{"point":{"x":0.25,"y":0.5}}}},
+        {"type_text":{"text":"c"}},
+        {"wait":{"ms":1}},
+        {"type_text":{"text":"d"}}
+    ]);
+    let replies = exchange(
+        &control,
+        &[
+            call(1, "desktop_observe", json!({})),
+            call(
+                2,
+                "desktop_act",
+                json!({"workflow":{"steps":steps,"checkpoints":[3]},"return_observation":{"after_ms":0}}),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(replies.len(), 2);
+    let result = &replies[1]["result"];
+    assert_eq!(result["isError"], false, "{result}");
+    let content = result["content"].as_array().unwrap();
+    // Text meta, checkpoint JPEG after step 3, final JPEG.
+    assert_eq!(content.len(), 3, "{result}");
+    assert_eq!(content[1]["mimeType"], "image/jpeg");
+    assert_eq!(content[2]["mimeType"], "image/jpeg");
+    let meta: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(meta["action"]["status"], "workflow_completed");
+    assert_eq!(meta["action"]["completed_steps"], 8);
+    assert_eq!(meta["action"]["planned_steps"], 8);
+    assert_eq!(meta["action"]["checkpoints"][0]["step"], 3);
+    assert_eq!(meta["envelope"]["observation_id"], meta["observation_id"]);
+    let applied = io.applied.lock().unwrap();
+    let texts: Vec<_> = applied
+        .iter()
+        .filter_map(|(_, primitive)| match primitive {
+            Primitive::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["a", "b", "c", "d"]);
+}
+
+#[tokio::test]
+async fn workflow_cuts_model_round_trips_from_17_to_2_for_8_steps() {
+    // Legacy shape: observe, then act+observe after every one of 8 steps.
+    let io = Arc::new(Harness::default());
+    io.progress_on_apply.store(true, Ordering::Relaxed);
+    let control = io.start().await;
+    // One request at a time, with the screen changing after each act the
+    // way typing into a real editor changes it (the ineffective-action
+    // guard pauses a static-screen loop after three actions).
+    let mut legacy = exchange(&control, &[call(1, "desktop_observe", json!({}))]).await;
+    for step in 0..8 {
+        legacy.extend(
+            exchange(
+                &control,
+                &[call(
+                    2 + step * 2,
+                    "desktop_act",
+                    json!({"action":{"text":format!("s{step}")}}),
+                )],
+            )
+            .await,
+        );
+        io.pixel.store(40 + step as u8 * 20, Ordering::Relaxed);
+        legacy.extend(
+            exchange(
+                &control,
+                &[call(3 + step * 2, "desktop_observe", json!({}))],
+            )
+            .await,
+        );
+    }
+    assert_eq!(legacy.len(), 17);
+    assert_eq!(io.applied.lock().unwrap().len(), 8);
+
+    // Workflow shape: observe, then one workflow call returning the frame.
+    let io = Arc::new(Harness::default());
+    io.progress_on_apply.store(true, Ordering::Relaxed);
+    let control = io.start().await;
+    let steps: Vec<Value> = (0..8)
+        .map(|step| json!({"type_text":{"text":format!("s{step}")}}))
+        .collect();
+    let workflow = exchange(
+        &control,
+        &[
+            call(1, "desktop_observe", json!({})),
+            call(
+                2,
+                "desktop_act",
+                json!({"workflow":{"steps":steps},"return_observation":{"after_ms":0}}),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(workflow.len(), 2);
+    assert_eq!(io.applied.lock().unwrap().len(), 8);
+    println!(
+        "round-trips for 8 steps: legacy={} workflow={}",
+        legacy.len(),
+        workflow.len()
+    );
+}
+
+#[tokio::test]
+async fn workflow_limits_are_rejected_before_any_step_runs() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let text = |value: &str| json!({"type_text":{"text":value}});
+    let cases = [
+        json!({"workflow":{"steps":vec![text("x"); 13]}}),
+        json!({"workflow":{"steps":[{"wait":{"ms":1}}]}}),
+        json!({"workflow":{"steps":[text(&"x".repeat(257))]}}),
+        json!({"workflow":{"steps":[{"wait":{"ms":1001}}, text("x")]}}),
+        json!({"workflow":{"steps":[{"wait":{"ms":1000}},{"wait":{"ms":1000}},{"wait":{"ms":1}}, text("x")]}}),
+        json!({"workflow":{"steps":[{"click":{"target":{"point":{"x":0.5,"y":0.5}},"count":4}}]}}),
+        json!({"workflow":{"steps":[text("x"), text("y")],"checkpoints":[2]}}),
+        json!({"workflow":{"steps":[text("x"), text("y"), text("z")],"checkpoints":[2,2]}}),
+        json!({"workflow":{"steps":[text("x")],"checkpoints":[1]}}),
+        json!({"workflow":{"steps":[text("x")]},"action":{"text":"y"}}),
+        json!({"workflow":{"steps":[text("x")]},"observe":true,"return_observation":true}),
+    ];
+    for arguments in cases {
+        let replies = exchange(&control, &[call(1, "desktop_act", arguments)]).await;
+        assert_eq!(replies[0]["error"]["code"], -32602, "{}", replies[0]);
+    }
+    assert!(io.applied.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn workflow_review_discards_the_tail_and_all_images() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let replies = exchange(
+        &control,
+        &[
+            call(1, "desktop_observe", json!({})),
+            call(
+                2,
+                "desktop_act",
+                json!({"workflow":{"steps":[
+                    {"type_text":{"text":"first"}},
+                    {"press_key":{"chord":["Delete"]}},
+                    {"type_text":{"text":"tail"}}
+                ],"checkpoints":[1]},"return_observation":{"after_ms":0}}),
+            ),
+        ],
+    )
+    .await;
+    let result = &replies[1]["result"];
+    assert_eq!(result["isError"], true, "{result}");
+    let data = &result["structuredContent"];
+    assert_eq!(data["status"], "workflow_aborted");
+    assert_eq!(data["completed_steps"], 1);
+    assert_eq!(data["planned_steps"], 3);
+    assert_eq!(data["checkpoints"], json!([]));
+    assert_eq!(result["content"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        io.applied.lock().unwrap().as_slice(),
+        &[(1, Primitive::Text("first".into()))]
+    );
+}
+
+#[tokio::test]
+async fn return_observation_aliases_observe_for_a_single_action() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let replies = exchange(
+        &control,
+        &[call(
+            1,
+            "desktop_act",
+            json!({"action":{"text":"one"},"return_observation":{"after_ms":0}}),
+        )],
+    )
+    .await;
+    let result = &replies[0]["result"];
+    assert_eq!(result["content"][1]["mimeType"], "image/jpeg");
+    let meta: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(meta["action"]["status"], "executed");
+}
+
+#[test]
+fn workflow_wire_form_round_trips_and_legacy_block_stays_capped() {
+    use deskdive::control::{ActionBlock, ActionBlockStep};
+    let step = ActionBlockStep::TypeText { text: "x".into() };
+    assert!(ActionBlock::new(vec![step.clone(); 4]).is_err());
+    let workflow = ActionBlock::workflow(vec![step.clone(); 12]).unwrap();
+    assert!(workflow.is_workflow());
+    let wire = serde_json::to_value(&workflow).unwrap();
+    assert_eq!(wire["workflow"], true);
+    assert_eq!(wire["steps"].as_array().unwrap().len(), 12);
+    let back: ActionBlock = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, workflow);
+    let legacy = ActionBlock::new(vec![step]).unwrap();
+    let wire = serde_json::to_value(&legacy).unwrap();
+    assert!(wire.is_array());
+    let back: ActionBlock = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, legacy);
+}

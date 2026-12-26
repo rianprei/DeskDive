@@ -104,13 +104,21 @@ If any are found, DeskDive lists them dynamically under setup step 2 (machines w
 | Tool | Purpose |
 | --- | --- |
 | `desktop_observe` | Capture a HUD-excluded screenshot and display geometry (`monitor_id`, `max_size` optional). |
-| `desktop_act` | Submit one pointer/key/wait action or semantic update (`envelope` fences stale coordinates; risky clicks wait at `Confirm`). |
+| `desktop_act` | Submit one pointer/key/wait action, semantic update or `workflow` batch (`envelope` fences stale coordinates; risky clicks wait at `Confirm`). `return_observation` (alias `observe`) returns the post-action frame in the same reply. |
 | `overlay_annotate` | Draw click-through highlights (`circle`, `box`, `arrow`, `label`) or clear with an empty list. |
 | `session_status` | Read current state (`Active`, `Paused`, `Reviewing`, etc.) and revision counters. |
 | `session_resume` | Resume a paused or stopped session explicitly. |
 | `session_stop` | Halt automation, release held inputs, and flush pending audio immediately. |
 
 Pass `--headless` to keep desktop tools available without rendering the floating HUD pill.
+
+### Guarded workflows (`workflow_v1`) and `return_observation`
+
+`desktop_act` accepts exactly one of `action`, `update` or `workflow`. A workflow batches 1 to 12 steps (`move`, `click`, `scroll`, `type_text`, `press_key`, `wait`) into one call, so an 8-step sequence costs observe + one workflow call instead of observe + act/observe per step. Limits: at least one effect step, click count 1-3, scroll delta -20..20, text at most 256 characters in total, chord at most 8 keys, waits at most 1000 ms each and 2000 ms total, request at most 16384 bytes, and a 12 s deadline checked between steps. Steps run in order under the envelope pin with the usual per-step admission and review; the first error, review or deadline discards the remaining steps, and a review or dry-run plan also discards every image. Guide refuses workflows. `checkpoints` lists up to 3 strictly increasing 1-based step numbers before the final step: each returns a JPEG after that step and re-pins the remaining steps to that frame. `return_observation: true` (or capture options with `after_ms`) adds the final frame; at most 4 images travel in one reply. The initialize reply advertises `capabilities.experimental.workflow_v1` and `return_observation`. A workflow is an explicit client request, so `action_block_enabled` (which gates brain-proposed blocks) does not gate it.
+
+```json
+{"workflow":{"steps":[{"move":{"target":{"point":{"x":0.4,"y":0.6}}}},{"wait":{"ms":150}},{"scroll":{"target":{"point":{"x":0.4,"y":0.6}},"delta":-2}}],"checkpoints":[2]},"return_observation":true}
+```
 
 ### Normalized capture regions
 

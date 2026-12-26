@@ -1140,7 +1140,15 @@ impl Owner {
                 self.rechecked(approval, result).await;
             }
             Completion::Submitted(reply, approval, progress, result) => {
-                let halt = if progress.is_some_and(|progress| self.progress.record(progress)) {
+                // The ineffective-action guard breaks autonomous loops; an
+                // explicit workflow is already bounded (12 steps, 12 s,
+                // per-step review), and a legit sequence may leave the
+                // screen unchanged until its final step. Leave the guard
+                // untouched so brain streaks survive the workflow.
+                let in_workflow = self.block.as_ref().is_some_and(|run| run.is_workflow());
+                let halt = if !in_workflow
+                    && progress.is_some_and(|progress| self.progress.record(progress))
+                {
                     Some(gate::INEFFECTIVE_REASON)
                 } else if self.verify_budget.exhausted(&result) {
                     Some("Paused after three unsuccessful verifications")
@@ -1362,9 +1370,12 @@ impl Owner {
             self.respond(reply, result);
             return;
         }
-        if matches!(update, Update::Block(_))
-            && (!self.config.action_block_enabled
-                || self.config.execution_mode == ExecutionMode::Guide)
+        // A workflow is an explicit MCP client request, not a brain
+        // proposal, so action_block_enabled does not gate it. Guide
+        // still refuses every block.
+        if let Update::Block(block) = &update
+            && (self.config.execution_mode == ExecutionMode::Guide
+                || (!block.is_workflow() && !self.config.action_block_enabled))
         {
             self.respond(
                 reply,

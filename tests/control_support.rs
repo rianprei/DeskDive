@@ -70,6 +70,8 @@ pub struct Harness {
     pub captures: AtomicU64,
     pub requests: Mutex<Vec<CaptureRequest>>,
     pub pixel: AtomicU8,
+    /// Paint a growing block per applied primitive, like typed text appearing.
+    pub progress_on_apply: AtomicBool,
     pub window: AtomicU64,
     pub fail_capture: AtomicBool,
     /// Capture works, but nothing can be injected, as on native Wayland today.
@@ -193,6 +195,14 @@ impl DesktopBackend for Harness {
             }
             let mut frame = RgbaImage::new(64, 48);
             frame.get_pixel_mut(31, 23).0[1] = self.pixel.load(Ordering::Relaxed);
+            if self.progress_on_apply.load(Ordering::Relaxed) {
+                let width = (self.applied.lock().unwrap().len() as u32 * 4).min(60);
+                for x in 0..width {
+                    for y in 0..8 {
+                        frame.get_pixel_mut(x, y).0 = [255, 255, 255, 255];
+                    }
+                }
+            }
             let base = Rect {
                 x: -20,
                 y: 10,
