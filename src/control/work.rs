@@ -29,6 +29,9 @@ pub(super) struct Work {
     pub last: Option<Observation>,
     /// `[review]` policy shared with the owner; `None` = no policy.
     pub review_policy: Option<Arc<crate::review_policy::ReviewPolicy>>,
+    /// `[click]` gate shared with the owner; `None` = section absent.
+    pub click_gate: Option<super::click_wiring::SharedClickGate>,
+    pub click_audit_path: Option<std::path::PathBuf>,
 }
 
 // A sequence of inconclusive tool results must not drive an unbounded

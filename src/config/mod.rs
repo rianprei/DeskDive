@@ -96,6 +96,11 @@ pub struct AppConfig {
     /// the existing admission gate exactly as it was; `Some` opts in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<ReviewPolicyConfig>,
+    /// `[click]` autonomous-click gate (frente 7). `None` (section
+    /// absent) keeps admission exactly as before; `Some` opts in and
+    /// defaults to mode=confirm (every click asks the HUD).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub click: Option<ClickSettings>,
 }
 
 impl Default for AppConfig {
@@ -109,6 +114,7 @@ impl Default for AppConfig {
             memory: MemoryConfig::default(),
             uplinks: BTreeMap::new(),
             review: None,
+            click: None,
         }
     }
 }
@@ -240,6 +246,83 @@ impl Default for ControlSettings {
             verify_roi: None,
             action_block_enabled: false,
             x11_repeat_key_gap_ms: None,
+        }
+    }
+}
+
+/// `[click]` settings: autonomous clicking is opt-in only. The safe
+/// default is `mode = "confirm"`; `allowlist` clicks autonomously
+/// only in `allowed_apps`. Kill-switch (checked on every click, no
+/// restart): `kill_switch = true`, env `DESKDIVE_CLICK_KILL=1`, or
+/// the file `~/.config/deskdive/CLICK_DISABLED`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClickSettings {
+    pub mode: ClickModeSetting,
+    pub allowed_apps: Vec<String>,
+    /// Never autonomous; always Confirm (frente 2 excluded_apps alias).
+    pub excluded_apps: Vec<String>,
+    /// Added to the built-in denied list (password managers etc.):
+    /// the agent never clicks there, not even via Confirm.
+    pub denied_apps: Vec<String>,
+    pub max_clicks_per_minute: u32,
+    pub min_interval_ms: u64,
+    pub kill_switch: bool,
+    /// Audit JSONL path; absent = ~/.local/state/deskdive/click-audit.jsonl,
+    /// empty string disables the file (decisions still gate).
+    pub audit_path: Option<String>,
+}
+
+impl Default for ClickSettings {
+    fn default() -> Self {
+        Self {
+            mode: ClickModeSetting::Confirm,
+            allowed_apps: Vec::new(),
+            excluded_apps: Vec::new(),
+            denied_apps: Vec::new(),
+            max_clicks_per_minute: 10,
+            min_interval_ms: 800,
+            kill_switch: false,
+            audit_path: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClickModeSetting {
+    #[default]
+    Confirm,
+    Allowlist,
+    AllExceptDenied,
+}
+
+impl ClickSettings {
+    pub fn gate_config(&self) -> crate::control::click_gate::ClickConfig {
+        use crate::control::click_gate::{ClickConfig, ClickMode, builtin_denied};
+        let mut denied: Vec<String> = builtin_denied().iter().map(|s| s.to_string()).collect();
+        denied.extend(self.denied_apps.iter().cloned());
+        ClickConfig {
+            mode: match self.mode {
+                ClickModeSetting::Confirm => ClickMode::Confirm,
+                ClickModeSetting::Allowlist => ClickMode::Allowlist,
+                ClickModeSetting::AllExceptDenied => ClickMode::AllExceptDenied,
+            },
+            kill_switch: self.kill_switch,
+            denied_apps: denied,
+            excluded_apps: self.excluded_apps.clone(),
+            allowed_apps: self.allowed_apps.clone(),
+            max_clicks_per_minute: self.max_clicks_per_minute,
+            min_interval_ms: self.min_interval_ms,
+        }
+    }
+
+    pub fn audit_file(&self) -> Option<PathBuf> {
+        match &self.audit_path {
+            Some(path) if path.is_empty() => None,
+            Some(path) => Some(PathBuf::from(path)),
+            None => std::env::home_dir()
+                .map(|home| home.join(".local/state/deskdive/click-audit.jsonl")),
         }
     }
 }
@@ -633,6 +716,7 @@ pub(crate) fn is_v1(doc: &toml_edit::DocumentMut) -> bool {
             "memory",
             "uplinks",
             "review",
+            "click",
         ]
         .iter()
         .any(|key| doc.contains_key(key))

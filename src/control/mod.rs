@@ -1,6 +1,9 @@
 //! The control owner serializes model, HUD and MCP requests for one session.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -12,6 +15,8 @@ use tokio::{
 pub mod block;
 mod canvas;
 pub mod claim;
+pub mod click_gate;
+pub mod click_wiring;
 mod gate;
 mod instant;
 mod motion;
@@ -450,6 +455,10 @@ pub struct ControlConfig {
     /// `[review]` policy, shared immutably. `None` when the section
     /// is absent: admission then decides exactly as before.
     pub review_policy: Option<Arc<crate::review_policy::ReviewPolicy>>,
+    /// `[click]` gate shared across sessions (rate-limit state).
+    /// `None` when the section is absent: admission is unchanged.
+    pub click_gate: Option<click_wiring::SharedClickGate>,
+    pub click_audit_path: Option<std::path::PathBuf>,
 }
 
 const DOUBLE_ESCAPE_WINDOW: Duration = Duration::from_millis(350);
@@ -472,6 +481,12 @@ impl From<&crate::config::AppConfig> for ControlConfig {
                 .and_then(crate::i18n::Locale::from_tag)
                 .unwrap_or_default(),
             review_policy: app.review_policy().map(Arc::new),
+            click_gate: app.click.as_ref().map(|click| {
+                click_wiring::SharedClickGate(Arc::new(Mutex::new(
+                    click_gate::ClickGate::new(click.gate_config()),
+                )))
+            }),
+            click_audit_path: app.click.as_ref().and_then(|click| click.audit_file()),
             ..Self::from(&app.control)
         }
     }
@@ -504,6 +519,8 @@ impl From<&crate::config::ControlSettings> for ControlConfig {
             hud_auto: false,
             locale: crate::i18n::Locale::En,
             review_policy: None,
+            click_gate: None,
+            click_audit_path: None,
         }
     }
 }

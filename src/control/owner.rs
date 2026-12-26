@@ -1247,6 +1247,8 @@ impl Owner {
             client_frame: false,
             last: self.last.clone(),
             review_policy: self.config.review_policy.clone(),
+            click_gate: self.config.click_gate.clone(),
+            click_audit_path: self.config.click_audit_path.clone(),
         }
     }
 
