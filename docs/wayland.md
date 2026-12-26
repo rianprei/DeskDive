@@ -34,7 +34,7 @@ On Wayland desktops that also run XWayland (such as KDE Plasma), `--session x11`
 | **KDE Plasma (KWin)** | `org.kde.KWin.ScreenShot2` (`21.24 ms` median on virtual KWin; `spectacle` fallback) | `wlr-layer-shell` Pill/Popover, 6 locales, `StatusNotifierWatcher` tray | Trusted `Confirm` / ACP approval cards refuse (`Unavailable`) without hardware input provenance |
 | **Sway (wlroots)** | `grim` | `wlr-layer-shell` HUD, verified live `1.0 <-> 1.5` scale switching | Same hardware-origin boundary on trusted confirmation |
 | **GNOME Shell** | `xdg-desktop-portal` ScreenCast (`266.5 ms` median nested) | No `wlr-layer-shell` on GNOME | Overlay unavailable; `doctor` and `self-check` report it explicitly |
-| **Hyprland (wlroots)** | `grim` | `wlr-layer-shell` | Nested container test lacked a usable output; real-GPU reports and PRs welcome |
+| **Hyprland (wlroots)** | `grim` | `wlr-layer-shell` | Native Wayland is capture-only. X11 capture goes through XWayland, which cannot see native Wayland windows, so the frame is black unless an X11 app is visible. `deskdive doctor` reports a black frame as a failed `X11 image` check. Nested container test lacked a usable output; real-GPU reports and PRs welcome |
 
 On the ScreenCast portal path, `deskdive doctor --session wayland` also reports which keyboard and pointer devices the RemoteDesktop portal advertises. This is a read-only property query. The monitor selection dialog is for screen sharing only. Device availability does not grant control. Input injection remains disabled even when the compositor advertises both devices.
 

@@ -182,10 +182,16 @@ const DISPLAY_FIX: &str = "xvfb-run -a deskdive doctor";
 const DISPLAY_FIX: &str = "deskdive run --headless --text-only";
 
 #[cfg(target_os = "linux")]
-fn extensions(report: &mut Report) {
+/// Returns whether the server is XWayland, which an explicit `--session x11`
+/// does not reveal.
+fn extensions(report: &mut Report) -> bool {
     use x11rb::protocol::xproto::ConnectionExt;
     let Ok((conn, _)) = x11rb::connect(None) else {
-        return;
+        return false;
+    };
+    let present = |name: &str| {
+        conn.query_extension(name.as_bytes())
+            .is_ok_and(|reply| reply.reply().is_ok_and(|r| r.present))
     };
     for name in [
         "RANDR",
@@ -198,9 +204,7 @@ fn extensions(report: &mut Report) {
         "Composite",
         "XKEYBOARD",
     ] {
-        let available = conn
-            .query_extension(name.as_bytes())
-            .is_ok_and(|reply| reply.reply().is_ok_and(|r| r.present));
+        let available = present(name);
         report.check(
             format!("X11 {name}"),
             available,
@@ -210,6 +214,22 @@ fn extensions(report: &mut Report) {
                 "unavailable on this server"
             },
             DISPLAY_FIX,
+        );
+    }
+    present("XWAYLAND")
+}
+
+/// XWayland's root holds no native Wayland windows, so its capture can succeed
+/// with nothing in it. On a real X11 server a black screen is a valid frame.
+/// Only called for the pure X11 backend: hybrid capture is native Wayland,
+/// so a black hybrid frame is not an XWayland frame.
+fn x11_image(report: &mut Report, xwayland: bool, frame: &image::RgbaImage) {
+    if xwayland && deskdive::frame::is_blank(frame) {
+        report.check(
+            "X11 image",
+            false,
+            "the captured XWayland frame is entirely black",
+            "use --session wayland for capture. XWayland cannot see native Wayland windows",
         );
     }
 }
@@ -433,9 +453,10 @@ async fn display(
 ) -> Result<(), super::Error> {
 
     #[cfg(target_os = "linux")]
-    let (desktop, x11_desktop, xwayland): (
+    let (desktop, x11_desktop, xwayland, xwayland_server): (
         std::sync::Arc<dyn DesktopBackend>,
         Option<deskdive::desktop::X11Desktop>,
+        bool,
         bool,
     ) = {
         use deskdive::session::{self, Outcome, Session};
@@ -508,18 +529,21 @@ async fn display(
         if hybrid {
             let desktop = deskdive::desktop::desktop_for(Session::Hybrid)?;
             report.check("DISPLAY", true, display, "");
-            extensions(report);
-            (desktop, None, xwayland)
+            // Hybrid capture is native Wayland, never the XWayland root, so
+            // the black-frame check below must not fire for it.
+            let _ = extensions(report);
+            (desktop, None, xwayland, false)
         } else {
             let x11 = deskdive::desktop::X11Desktop::new()?;
             report.check("DISPLAY", true, display, "");
-            extensions(report);
+            let xwayland_server = extensions(report);
             let desktop: std::sync::Arc<dyn DesktopBackend> = std::sync::Arc::new(x11.clone());
-            (desktop, Some(x11), xwayland)
+            (desktop, Some(x11), xwayland, xwayland || xwayland_server)
         }
     };
     #[cfg(not(target_os = "linux"))]
-    let (desktop, xwayland) = (deskdive::desktop::platform_desktop()?, false);
+    let (desktop, xwayland, xwayland_server) =
+        (deskdive::desktop::platform_desktop()?, false, false);
     let caps = desktop.capabilities();
     let monitoring = caps.physical_input_monitoring
         && !matches!(
@@ -606,6 +630,9 @@ async fn display(
         report.check("Wayland capture", true, format!("via {backend}"), "");
     }
     let clean = capture?;
+    // The guarded read has the HUD hidden or reconstructed away, so an
+    // all-black frame here is the desktop itself, not our overlay.
+    x11_image(report, xwayland_server, &clean.frame);
     let diag = overlay.hud_diagnostics();
     let mode = if let Some((scale, strategy)) = diag {
         report.check("HUD scale", true, format!("{scale:.2}x"), "");
@@ -969,6 +996,28 @@ mod tests {
         assert!(!masked.contains("xvfb-run"));
         assert!(masked.contains("--session wayland"));
         assert_eq!(desktop_error_fix("display vanished"), DISPLAY_FIX);
+    }
+
+    #[test]
+    fn only_a_black_xwayland_frame_fails_the_x11_image_check() {
+        let black = image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 0, 255]));
+        let mut drawn = black.clone();
+        drawn.put_pixel(7, 7, image::Rgba([0, 0, 1, 255]));
+        for (xwayland, frame, reported) in [
+            (true, &black, true),
+            (true, &drawn, false),
+            (false, &black, false),
+        ] {
+            let mut report = Report::default();
+            x11_image(&mut report, xwayland, frame);
+            assert_eq!(report.0.len(), usize::from(reported));
+            if reported {
+                let check = serde_json::to_value(&report.0[0]).unwrap();
+                assert_eq!(check["name"], "X11 image");
+                assert_eq!(check["ok"], false);
+                assert!(check["fix"].as_str().unwrap().contains("--session wayland"));
+            }
+        }
     }
 
     #[test]
