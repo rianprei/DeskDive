@@ -571,3 +571,31 @@ impl Animation {
         .min()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply_cue(text: &str) -> HudCue {
+        HudCue {
+            generation_id: 1,
+            seq: 1,
+            at: Instant::now(),
+            kind: HudCueKind::Reply(text.to_string()),
+        }
+    }
+
+    /// Streaming contract (frente3): each incremental Reply cue replaces
+    /// the pill text immediately, in any pill state, so partial brain
+    /// text is visible during the turn instead of only at the end.
+    #[test]
+    fn reply_cues_stream_partial_text_into_pill() {
+        let mut animation = Animation::default();
+        animation.accept(&PillState::Running, reply_cue("Vou"), false);
+        assert_eq!(animation.reply, "Vou");
+        animation.accept(&PillState::Running, reply_cue("Vou clicar"), false);
+        assert_eq!(animation.reply, "Vou clicar");
+        animation.accept(&PillState::Ready, reply_cue("Vou clicar agora."), false);
+        assert_eq!(animation.reply, "Vou clicar agora.");
+    }
+}
