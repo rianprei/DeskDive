@@ -600,6 +600,56 @@ impl Microphone {
     }
 }
 
+/// Speak via Piper (neural, offline) streaming raw PCM into paplay.
+/// Returns false when piper or the voice model is missing so the caller
+/// falls back to espeak-ng. Runs on a detached thread: HUD never blocks.
+fn speak_piper(text: &str) -> bool {
+    use std::io::Write;
+    let home = std::env::var("HOME").unwrap_or_default();
+    let base = format!("{home}/.local/share/deskdive-tts");
+    let bin =
+        std::env::var("DESKDIVE_PIPER_BIN").unwrap_or_else(|_| format!("{base}/venv/bin/piper"));
+    let voice_sel = std::env::var("DESKDIVE_TTS_VOICE").unwrap_or_else(|_| "faber".into());
+    let model = if voice_sel.ends_with(".onnx") {
+        voice_sel.clone()
+    } else {
+        format!("{base}/voices/pt_BR-{voice_sel}-medium.onnx")
+    };
+    if !std::path::Path::new(&bin).exists() || !std::path::Path::new(&model).exists() {
+        return false;
+    }
+    let text = text.to_string();
+    eprintln!("[tts] piper voice={voice_sel}");
+    std::thread::spawn(move || {
+        let mut piper = match std::process::Command::new(&bin)
+            .args(["--model", &model, "--output-raw"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(_) => return,
+        };
+        if let Some(mut stdin) = piper.stdin.take() {
+            let _ = writeln!(stdin, "{text}");
+        }
+        if let Some(stdout) = piper.stdout.take() {
+            let mut player = std::process::Command::new("paplay")
+                .args(["--raw", "--rate=22050", "--format=s16le", "--channels=1"])
+                .stdin(stdout)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            if let Ok(child) = &mut player {
+                let _ = child.wait();
+            }
+        }
+        let _ = piper.wait();
+    });
+    true
+}
+
 impl Owner {
     pub(super) fn has_work(&self) -> bool {
         self.dialogue.is_some()
@@ -669,11 +719,17 @@ impl Owner {
             return;
         }
         self.reply_spoken = true;
-        let voice = if self.config.locale == crate::i18n::Locale::PtBr {
-            "pt-br"
-        } else {
-            "en"
-        };
+        let pt_br = self.config.locale == crate::i18n::Locale::PtBr;
+        // Neural local TTS first (Piper pt-BR); espeak-ng stays as fallback.
+        // DESKDIVE_TTS=espeak forces the old voice; DESKDIVE_TTS_VOICE picks
+        // a voice name (faber, cadu) or a full .onnx path.
+        if pt_br && std::env::var("DESKDIVE_TTS").as_deref() != Ok("espeak") {
+            if speak_piper(&text) {
+                return;
+            }
+        }
+        let voice = if pt_br { "pt-br" } else { "en" };
+        eprintln!("[tts] espeak-ng voice={voice}");
         let spawned = std::process::Command::new("espeak-ng")
             .args(["-v", voice, "-s", "165", "--", &text])
             .stdin(std::process::Stdio::null())
