@@ -99,14 +99,17 @@ async fn direct_adapter_rejects_plain_queries_with_grounding_guidance() {
 }
 
 #[tokio::test]
-async fn grounding_accepts_one_leading_thought_block_and_still_requires_complete_json() {
+async fn grounding_accepts_one_thought_block_or_closing_tag_and_still_requires_complete_json() {
     let answers = [
-        "  <think>looking\n{ignored}</think>\n{\"point\":[0.5,0.25]}",
-        "<think></think>\n```json\n{\"point\":[0.5,0.25]}\n```",
-        "<think>unfinished {\"point\":[0.5,0.25]}",
-        "comment <think>x</think>{\"point\":[0.5,0.25]}",
-        "<think>x</think>{\"point\":[0.5,0.25]} trailing",
-        "<think>x</think><think>y</think>{\"point\":[0.5,0.25]}",
+        "  <think>looking\n{ignored}</think>\n{\"point\":[0.5,0.25],\"space\":\"normalized\"}",
+        "<think></think>\n```json\n{\"point\":[0.5,0.25],\"space\":\"normalized\"}\n```",
+        "reasoning from the template</think>\n{\"point\":[0.5,0.25],\"space\":\"normalized\"}",
+        "{\"point\":[0.5,0.25],\"space\":\"normalized\",\"note\":\"</think>\"}",
+        "reasoning</think>{\"point\":[0.5,0.25],\"space\":\"normalized\"} trailing",
+        "<think>unfinished {\"point\":[0.5,0.25],\"space\":\"normalized\"}",
+        "comment <think>x</think>{\"point\":[0.5,0.25],\"space\":\"normalized\"}",
+        "<think>x</think>{\"point\":[0.5,0.25],\"space\":\"normalized\"} trailing",
+        "<think>x</think><think>y</think>{\"point\":[0.5,0.25],\"space\":\"normalized\"}",
     ];
     let replies = answers
         .iter()
@@ -121,7 +124,7 @@ async fn grounding_accepts_one_leading_thought_block_and_still_requires_complete
             stream::iter([observation(1)]).boxed(),
         );
         let result = events.try_next().await;
-        if i < 2 {
+        if i < 4 {
             assert!(matches!(
                 result.unwrap(),
                 Some(MotorEvent::Target {
@@ -140,7 +143,7 @@ async fn grounding_accepts_one_leading_thought_block_and_still_requires_complete
 async fn openai_grounder_maps_pixels_and_normalized_boxes_back_to_the_display() {
     let (url, requests) = fixture::http(vec![
         json!({"choices":[{"message":{"content":r#"{"point":[25,40],"space":"pixel","bounds":[20,35,30,45]}"#}}]}),
-        json!({"choices":[{"message":{"content":r#"{"bounds":[0.25,0.2,0.75,0.4]}"#}}]}),
+        json!({"choices":[{"message":{"content":r#"{"bounds":[0.25,0.2,0.75,0.4],"space":"normalized"}"#}}]}),
     ]).await;
     let mut config = profile("openai-grounding", Some(format!("{url}/v1/")));
     config.model = Some("Holo-3.1".into());
@@ -309,7 +312,7 @@ async fn oversized_frame_is_reduced_and_missing_or_invalid_targets_do_not_move()
     let (url, requests) = fixture::http(vec![
         json!({"found":false}),
         json!({"point":[1.1,0.3],"space":"normalized"}),
-        json!({"bounds":[30,20,50,55]}),
+        json!({"bounds":[30,20,50,55],"space":"pixel"}),
         json!({"choices":[]}),
     ])
     .await;
@@ -1234,7 +1237,11 @@ fn grounding_cache_verifies_bytes_and_evicts_the_least_recent_hit() {
 #[tokio::test]
 async fn locate_reuses_same_frame_and_rebinds_cached_roi_until_pixels_change() {
     let (url, requests) =
-        fixture::http(vec![json!({"point":[1.,0.]}), json!({"point":[0.,0.]})]).await;
+        fixture::http(vec![
+        json!({"point":[1.,0.],"space":"normalized"}),
+        json!({"point":[0.,0.],"space":"normalized"}),
+    ])
+    .await;
     let motor = motor::build(&profile("openai-grounding", Some(url)), None).unwrap();
     for (id, x) in [(1, 0.75), (1, 0.75), (2, 0.75), (3, 0.25)] {
         let mut obs = observation(id);
@@ -1292,11 +1299,12 @@ async fn grounding_publishes_ambiguous_points_in_source_order_without_guessing()
         requests[0].body["chat_template_kwargs"]["enable_thinking"],
         false
     );
+    assert_eq!(requests[0].body["chat_template_kwargs"]["thinking"], false);
 }
 
 #[tokio::test]
 async fn grounding_reserves_only_cache_misses_and_respects_cancellation_budget() {
-    let (url, requests) = fixture::http(vec![json!({"point":[0.2,0.4]})]).await;
+    let (url, requests) = fixture::http(vec![json!({"point":[0.2,0.4],"space":"normalized"})]).await;
     let model = motor::build(&profile("openai-grounding", Some(url)), None).unwrap();
     let mut context = ctx();
     let run = |query: &str, context| {
