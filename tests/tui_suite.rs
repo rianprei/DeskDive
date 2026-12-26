@@ -177,6 +177,7 @@ fn connected(app: &mut Console, nonce: uuid::Uuid, revision: u64, locale: Locale
         active_jobs: 0,
         permission_pending: false,
         capture_regions: true,
+        prompt_reply: true,
         instance: Some(InstanceMetadata {
             pid: 42,
             nonce,

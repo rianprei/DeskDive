@@ -67,6 +67,9 @@ pub struct DaemonStatus {
     pub permission_pending: bool,
     #[serde(default)]
     pub capture_regions: bool,
+    /// Daemon answers `PromptWithReport` with the assistant reply text.
+    #[serde(default)]
+    pub prompt_reply: bool,
     #[serde(default)]
     pub instance: Option<InstanceMetadata>,
 }

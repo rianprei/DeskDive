@@ -643,7 +643,8 @@ impl Owner {
         let outcome = std::mem::replace(&mut self.turn_outcome, CommandOutcome::Completed);
         if let Some((reply, outcome)) = self.terminal.take() {
             self.overlay.set_companion_outcome(outcome);
-            let _ = reply.send(Ok(outcome));
+            let text = (!self.reply_text.trim().is_empty()).then(|| self.reply_text.clone());
+            let _ = reply.send(Ok(CommandReport { outcome, text }));
         } else if had_command {
             self.overlay.set_companion_outcome(outcome);
         }

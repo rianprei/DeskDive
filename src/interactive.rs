@@ -2,7 +2,6 @@ use std::io::{self, BufRead, IsTerminal, Write};
 
 use deskdive::{
     control::{CommandOutcome, ControlError, ControlHandle, SessionEvent, SessionState},
-    daemon::IpcRequest,
     host::{Host, IpcHost},
     ui_copy::*,
 };
@@ -151,7 +150,7 @@ pub async fn run(control: &ControlHandle, prompt: Option<String>) -> Result<(), 
     Ok(())
 }
 
-/// IPC v2 returns a terminal acknowledgement per prompt. Closing the console
+/// IPC v2 returns a terminal acknowledgement (and reply text) per prompt. Closing the console
 /// detaches without stopping the resident session.
 pub async fn attached(host: &IpcHost, prompt: Option<String>) -> Result<(), Error> {
     let mut lines = console()?;
@@ -173,17 +172,23 @@ pub async fn attached(host: &IpcHost, prompt: Option<String>) -> Result<(), Erro
             "/pause" => host.pause().await?,
             "/resume" => host.resume().await?,
             "/reconnect" => return Err("Reconnect the monitor at the resident desktop".into()),
-            _ => match host.command(IpcRequest::Prompt { text: line }).await? {
-                Some(CommandOutcome::Failed) => return Err("Command failed".into()),
-                Some(CommandOutcome::Cancelled | CommandOutcome::Stopped) => {
-                    return Err("Command cancelled".into());
+            _ => {
+                let (outcome, reply) = host.prompt(line).await?;
+                if let Some(text) = reply.filter(|t| !t.trim().is_empty()) {
+                    writeln!(io::stdout(), "{}", text.trim_end_matches('\n'))?;
                 }
-                Some(CommandOutcome::Planned) => eprintln!("Planned"),
-                Some(CommandOutcome::AppliedUnverified) => {
-                    eprintln!("Applied without verification")
+                match outcome {
+                    Some(CommandOutcome::Failed) => return Err("Command failed".into()),
+                    Some(CommandOutcome::Cancelled | CommandOutcome::Stopped) => {
+                        return Err("Command cancelled".into());
+                    }
+                    Some(CommandOutcome::Planned) => eprintln!("Planned"),
+                    Some(CommandOutcome::AppliedUnverified) => {
+                        eprintln!("Applied without verification")
+                    }
+                    Some(CommandOutcome::Completed) | None => {}
                 }
-                Some(CommandOutcome::Completed) | None => {}
-            },
+            }
         }
         show(host.status().await?.state);
     }

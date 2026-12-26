@@ -814,7 +814,10 @@ impl Owner {
                             let _ = tx.send(Ok(()));
                         }
                         Some(CommandReply::Terminal(tx)) => {
-                            let _ = tx.send(Ok(CommandOutcome::Completed));
+                            let _ = tx.send(Ok(CommandReport {
+                                outcome: CommandOutcome::Completed,
+                                text: None,
+                            }));
                         }
                         None => {}
                     }
