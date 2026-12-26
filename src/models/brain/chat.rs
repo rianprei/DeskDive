@@ -46,7 +46,10 @@ pub(in crate::models) struct Call {
 
 impl Call {
     pub fn args(&self) -> Result<Value, ModelError> {
-        serde_json::from_str(&self.arguments).map_err(|_| invalid_response())
+        super::trace::json("arguments", Some(self), self.arguments.len(), || {
+            serde_json::from_str(&self.arguments)
+        })
+        .map_err(|_| invalid_response())
     }
 }
 

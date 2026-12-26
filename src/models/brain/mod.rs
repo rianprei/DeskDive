@@ -12,6 +12,7 @@ pub(crate) mod openai_compat;
 pub(crate) mod qwen_omni_realtime;
 pub(crate) mod responses;
 pub(super) mod tools;
+pub(crate) mod trace;
 pub(super) mod transport;
 
 /// MCP requests use the same action limits as model tool calls.
@@ -77,6 +78,7 @@ pub(crate) fn build_with_motor(
 }
 
 pub use media::Vision;
+pub use trace::{with_standalone_trace, with_standalone_trace_sink};
 
 pub(crate) fn gemini_http_operational() -> bool {
     gemini_http::OPERATIONAL

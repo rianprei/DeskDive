@@ -6,6 +6,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
+use zeroize::{Zeroize, Zeroizing};
 
 pub struct SecretValue(String);
 
@@ -16,6 +17,15 @@ impl SecretValue {
 
     pub fn expose(&self) -> &str {
         &self.0
+    }
+}
+
+impl Drop for SecretValue {
+    fn drop(&mut self) {
+        // Wipe the heap buffer before it is freed; Debug/Display already redact.
+        self.0.zeroize();
+        #[cfg(test)]
+        assert!(self.0.is_empty());
     }
 }
 
@@ -166,9 +176,11 @@ fn entry(line: &str) -> Option<(&str, &str)> {
 }
 
 impl EnvFileStore {
-    fn read(&self) -> io::Result<String> {
+    fn read(&self) -> io::Result<Zeroizing<String>> {
         let mut file = match File::open(&self.path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(Zeroizing::new(String::new()));
+            }
             result => result?,
         };
         #[cfg(unix)]
@@ -188,7 +200,7 @@ impl EnvFileStore {
         }
         #[cfg(windows)]
         owner_acl(&self.path, false)?;
-        let mut source = String::new();
+        let mut source = Zeroizing::new(String::new());
         file.read_to_string(&mut source)?;
         Ok(source)
     }
@@ -228,7 +240,8 @@ impl EnvFileStore {
         }
         let _guard = lock(&self.path).map_err(io_error)?;
         let source = self.read().map_err(io_error)?;
-        let mut updated = String::new();
+        let extra = value.map_or(0, |v| name.len() + v.expose().len() + "\n=''\n".len());
+        let mut updated = Zeroizing::new(String::with_capacity(source.len() + extra));
         for line in source.split_inclusive('\n') {
             if entry(line).is_none_or(|(key, _)| key != name) {
                 updated.push_str(line);
@@ -238,7 +251,10 @@ impl EnvFileStore {
             if !updated.is_empty() && !updated.ends_with('\n') {
                 updated.push('\n');
             }
-            updated.push_str(&format!("{name}='{}'\n", value.expose()));
+            updated.push_str(name);
+            updated.push_str("='");
+            updated.push_str(value.expose());
+            updated.push_str("'\n");
         }
         if source != updated {
             replace(&self.path, updated.as_bytes()).map_err(io_error)?;
@@ -285,5 +301,34 @@ impl CredentialsStore for EnvFileStore {
     }
     fn remove(&self, name: &str) -> Result<(), ModelError> {
         self.update(name, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_redacts_and_clears_before_deallocation() {
+        let secret = SecretValue::new("private value");
+        assert_eq!(format!("{secret:?}"), "[REDACTED]");
+        assert_eq!(format!("{secret}"), "[REDACTED]");
+        assert!(!secret.expose().is_empty());
+        // Drop zeroizes the buffer; the cfg(test) assertion in Drop proves
+        // the value is cleared before deallocation without printing it.
+        drop(secret);
+    }
+
+    #[test]
+    fn credentials_rewrite_preserves_unrelated_lines() {
+        let root = tempfile::tempdir().unwrap();
+        let store = EnvFileStore::new(root.path().join("env"));
+        write_new(&store.path, b"# first\nexport one='old'\ntwo=keep").unwrap();
+        store.store("one", &SecretValue::new("new")).unwrap();
+        let source: Zeroizing<String> = store.read().unwrap();
+        assert_eq!(source.as_str(), "# first\ntwo=keep\none='new'\n");
+        assert_eq!(store.lookup("one").unwrap().unwrap().expose(), "new");
+        store.remove("one").unwrap();
+        assert!(store.lookup("one").unwrap().is_none());
     }
 }
