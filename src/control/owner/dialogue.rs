@@ -603,7 +603,7 @@ impl Microphone {
 /// Speak via Piper (neural, offline) streaming raw PCM into paplay.
 /// Returns false when piper or the voice model is missing so the caller
 /// falls back to espeak-ng. Runs on a detached thread: HUD never blocks.
-fn speak_piper(text: &str) -> bool {
+fn speak_piper(text: &str, flag: SpeakingFlag, cues: super::feedback::Feedback) -> bool {
     use std::io::Write;
     let home = std::env::var("HOME").unwrap_or_default();
     let base = format!("{home}/.local/share/deskdive-tts");
@@ -646,6 +646,8 @@ fn speak_piper(text: &str) -> bool {
             }
         }
         let _ = piper.wait();
+        flag.set(false);
+        cues.send_unchecked(HudCueKind::Speaking(false));
     });
     true
 }
@@ -719,12 +721,16 @@ impl Owner {
             return;
         }
         self.reply_spoken = true;
+        // Set the one speaking flag before spawning so a fast waiter cannot
+        // clear it before it is set; the cue follows spawn success.
+        self.speaking_flag.set(true);
         let pt_br = self.config.locale == crate::i18n::Locale::PtBr;
         // Neural local TTS first (Piper pt-BR); espeak-ng stays as fallback.
         // DESKDIVE_TTS=espeak forces the old voice; DESKDIVE_TTS_VOICE picks
         // a voice name (faber, cadu) or a full .onnx path.
         if pt_br && std::env::var("DESKDIVE_TTS").as_deref() != Ok("espeak") {
-            if speak_piper(&text) {
+            if speak_piper(&text, self.speaking_flag.clone(), self.feedback()) {
+                self.feedback().send(HudCueKind::Speaking(true));
                 return;
             }
         }
@@ -738,14 +744,29 @@ impl Owner {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .spawn();
-        if spawned.is_err() {
-            let _ = std::process::Command::new("spd-say")
-                .args(["-l", voice, "--", &text])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
+            .spawn()
+            .or_else(|_| {
+                std::process::Command::new("spd-say")
+                    .args(["-l", voice, "--", &text])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+            });
+        match spawned {
+            Ok(mut child) => {
+                self.feedback().send(HudCueKind::Speaking(true));
+                let flag = self.speaking_flag.clone();
+                let cues = self.feedback();
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                    flag.set(false);
+                    cues.send_unchecked(HudCueKind::Speaking(false));
+                });
+            }
+            Err(_) => {
+                self.speaking_flag.set(false);
+            }
         }
     }
 
@@ -913,6 +934,10 @@ impl Owner {
             BrainInput::Text(text) => Some(Arc::from(text.as_str())),
             _ => None,
         };
+        if let BrainInput::Text(text) = &input {
+            // Short pill history; redaction happens in the HUD machine.
+            self.feedback().send(HudCueKind::Heard(text.clone()));
+        }
         let mut work = self.work();
         let request = self.config.capture.clone();
         let scene = self.scene();
@@ -1012,6 +1037,7 @@ impl Owner {
     async fn stop_playback(&mut self) {
         self.audio_queue.clear();
         self.clear_playback();
+        self.set_speaking(false);
         if let Some(audio) = &self.audio
             && let Err(error) = audio.flush_playback().await
         {
@@ -1101,6 +1127,14 @@ impl Owner {
         mut reply: Destination,
         mut result: Result<ResultMsg, ControlError>,
     ) {
+        if matches!(
+            &result,
+            Ok(ResultMsg::Failed(_)
+                | ResultMsg::Block(crate::control::BlockOutcome::Aborted { .. }))
+        ) || (matches!(&result, Ok(ResultMsg::Nack { .. })) && self.pending.is_none())
+        {
+            self.hud_error(HudErrorKind::Action);
+        }
         if let Some(lease) = reply.grant.take() {
             self.authority.release(lease.id);
         }
@@ -1181,6 +1215,7 @@ impl Owner {
         } else {
             self.pause_with_error(error).await;
         }
+        self.hud_error(HudErrorKind::Brain);
     }
 
     pub(super) async fn brain_event(&mut self, step: Result<BrainStep, String>) {
@@ -1334,6 +1369,10 @@ impl Owner {
                 self.start_playback();
             }
             BrainEvent::Finished => {
+                if !self.reply_text.trim().is_empty() {
+                    self.feedback()
+                        .send(HudCueKind::Replied(self.reply_text.clone()));
+                }
                 self.speak_reply();
                 let brain = self.dialogue.as_mut().unwrap();
                 if brain.dormant && brain.eof {
@@ -1432,6 +1471,9 @@ impl Owner {
     }
 
     pub(super) fn start_playback(&mut self) {
+        if self.playback.is_none() && !self.audio_queue.is_empty() {
+            self.set_speaking(true);
+        }
         if self.playback.is_none()
             && let Some((turn_id, pcm)) = self.audio_queue.pop_front()
             && let Some(audio) = self.audio.clone()
@@ -1849,6 +1891,7 @@ impl Owner {
             }
             None | Some(Err(_)) => {
                 self.partial(String::new());
+                let failed = matches!(event, Some(Err(_)));
                 if let Some(Err(error)) = event {
                     tracing::warn!("Voice input stopped. {error}");
                 }
@@ -1856,6 +1899,9 @@ impl Owner {
                 if self.status.state == Listening {
                     self.status.state = Ready;
                     let _ = self.present().await;
+                }
+                if failed {
+                    self.hud_error(HudErrorKind::Speech);
                 }
                 return;
             }

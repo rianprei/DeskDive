@@ -36,6 +36,8 @@ impl PillState {
             Self::Working => STATUS_WORKING,
             Self::Listening => STATUS_LISTENING,
             Self::Running => STATUS_RUNNING,
+            Self::Speaking => STATUS_SPEAKING,
+            Self::Error(_) => STATUS_ERROR,
             Self::Paused => STATUS_PAUSED,
             Self::Editing => STATUS_EDITING,
             Self::Reviewing(_) => STATUS_REVIEWING,
@@ -365,15 +367,23 @@ impl PillLayout {
                 PhaseScrolling,
                 PhaseTyping,
                 PhaseChecking,
+                StatusSpeaking,
             ];
             if stopped {
                 labels.fill(StatusStopped);
             }
+            // Only an Error pill widens for its message; live states keep
+            // the fixed Stop edge the layout tests pin down.
+            let error_width = match state {
+                PillState::Error(kind) => label_width(fonts, kind.msg_key()),
+                _ => 0,
+            };
             let longest = labels
                 .iter()
                 .map(|&k| label_width(fonts, k))
                 .max()
                 .unwrap()
+                .max(error_width)
                 .max(72);
             let available = (host.width as f32 / s).floor() as u32;
             let secondary = !stopped && (can_edit || paused) && 94 + longest + stop_w <= available;

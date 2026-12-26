@@ -10,7 +10,10 @@ use uuid::Uuid;
 
 use crate::desktop::{InputEvent, InputKind, InputSource};
 use crate::models::{BrainEvent, BrainInput, BudgetGuard, Ctx, Output, Pcm, SpeechEvent};
-use crate::overlay::{HudContext, HudCue, HudCueKind, HudPhase, OverlayEvent, PillState, Scene};
+use crate::overlay::{
+    HudContext, HudCue, HudCueKind, HudErrorKind, HudPhase, OverlayEvent, PillState, Scene,
+    SpeakingFlag,
+};
 
 use super::{work::Work, *};
 use SessionState::*;
@@ -148,6 +151,9 @@ pub(super) struct Owner {
     terminal: Option<(Reply<CommandReport>, CommandOutcome)>,
     audio_queue: VecDeque<(u64, Pcm)>,
     playing_turn: Option<u64>,
+    /// The one speaking source for the HUD (brain audio + local TTS).
+    /// Frente 4's TTS queue replaces this writer; see overlay::hud_state.
+    speaking_flag: SpeakingFlag,
     dialogue: Option<Dialogue>,
     speech: Option<Microphone>,
     playback: Option<BoxFuture<'static, Result<(), AudioError>>>,
@@ -284,6 +290,7 @@ impl Owner {
             terminal: None,
             audio_queue: VecDeque::new(),
             playing_turn: None,
+            speaking_flag: SpeakingFlag::default(),
             dialogue: None,
             speech: None,
             playback: None,
@@ -413,10 +420,17 @@ impl Owner {
                         // The sink can still hold samples after submission completes.
                         self.playback = None;
                         self.start_playback();
+                        if self.playback.is_none()
+                            && !self.audio.as_ref().is_some_and(|audio| audio.is_playing())
+                        {
+                            self.set_speaking(false);
+                        }
                     }
                     TurnWork::Playback(Err(error)) => {
                         self.clear_playback();
+                        self.set_speaking(false);
                         self.pause_with_error(error).await;
+                        self.hud_error(HudErrorKind::Action);
                     }
                     TurnWork::Job(work, completion) => {
                         let work = *work;

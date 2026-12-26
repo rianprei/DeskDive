@@ -267,6 +267,7 @@ impl Owner {
     pub(super) fn clear_playback(&mut self) {
         self.playback = None;
         self.playing_turn = None;
+        self.speaking_flag.set(false);
     }
 
     pub(super) fn cancel_work(&mut self) {
@@ -299,6 +300,19 @@ impl Owner {
 
     pub(super) fn report_error(&self, error: impl std::fmt::Display) {
         let _ = self.events.send(SessionEvent::Error(error.to_string()));
+    }
+
+    /// Show one of the three HUD errors. Call after any interrupt/present so
+    /// the cue carries the new generation and is not dropped as retired.
+    pub(super) fn hud_error(&self, kind: HudErrorKind) {
+        self.feedback().send(HudCueKind::Error(kind));
+    }
+
+    /// Write the single speaking flag and mirror it to the HUD on change.
+    pub(super) fn set_speaking(&self, speaking: bool) {
+        if self.speaking_flag.set(speaking) {
+            self.feedback().send(HudCueKind::Speaking(speaking));
+        }
     }
 
     pub(super) async fn pause_with_error(&mut self, error: impl std::fmt::Display) {

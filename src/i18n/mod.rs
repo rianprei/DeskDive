@@ -190,6 +190,10 @@ msg_keys! {
     // 249 added keys — Desktop chrome and selectors
     StatusPausedShort,
     StatusMicMuted,
+    StatusSpeaking,
+    ErrHudBrain,
+    ErrHudSpeech,
+    ErrHudAction,
     PanelTitle,
     PanelMode,
     PanelPacing,
@@ -505,8 +509,8 @@ mod tests {
     }
 
     #[test]
-    fn all_326_keys_have_clean_translations_and_ascii_fallbacks() {
-        assert_eq!(MsgKey::ALL.len(), 326);
+    fn all_330_keys_have_clean_translations_and_ascii_fallbacks() {
+        assert_eq!(MsgKey::ALL.len(), 330);
         for &key in MsgKey::ALL {
             let expected_slots = slots(I18nCatalog::new(Locale::En).text(key));
             for locale in Locale::ALL {
