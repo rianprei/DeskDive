@@ -126,7 +126,15 @@ pub(super) struct Owner {
     takeover_pending: bool,
     /// Accumulated brain reply text for the HUD and local TTS.
     reply_text: String,
+    /// TTS desta reply já encerrado/suprimido (flush feito, stop, mute):
+    /// nenhuma sentença nova desta reply fala. Reset em arm_local_turn.
     reply_spoken: bool,
+    /// Segmenter já consumiu deltas desta reply (fala em streaming);
+    /// sem isto, speak_reply segmenta o texto final inteiro.
+    reply_tts_started: bool,
+    tts_gate: crate::tts_barge::BargeInGate,
+    tts_segmenter: crate::tts_barge::SentenceSegmenter,
+    tts_pt_br: Arc<AtomicBool>,
     progress: gate::ProgressGuard,
     verify_budget: work::VerifyBudget,
     decider_calls_saved: u64,
@@ -223,6 +231,10 @@ impl Owner {
         });
         let hud_auto = config.hud_auto;
         let wake = wake::WakeGate::new(config.wake_enabled, &config.wake_words);
+        let tts_pt_br = Arc::new(AtomicBool::new(
+            config.locale == crate::i18n::Locale::PtBr,
+        ));
+        let tts_gate = dialogue::new_tts_gate(&config.wake_words, tts_pt_br.clone());
         Self {
             outcomes: broadcast::channel(16).0,
             budget,
@@ -263,6 +275,10 @@ impl Owner {
             takeover_pending: false,
             reply_text: String::new(),
             reply_spoken: false,
+            reply_tts_started: false,
+            tts_gate,
+            tts_segmenter: crate::tts_barge::SentenceSegmenter::new(),
+            tts_pt_br,
             progress: gate::ProgressGuard::default(),
             verify_budget: work::VerifyBudget::default(),
             decider_calls_saved: 0,
@@ -596,6 +612,7 @@ impl Owner {
                 let _ = reply.send(Ok(self.events.subscribe()));
             }
             Control::Stop(reply) => {
+                self.stop_tts();
                 let _ = reply.send(self.interrupt(Terminated).await);
             }
             Control::BeginEdit(reply) => {
@@ -689,6 +706,7 @@ impl Owner {
     ) {
         match event {
             OverlayEvent::StopClicked => {
+                self.stop_tts();
                 let _ = self.interrupt(Terminated).await;
             }
             OverlayEvent::BeginEdit => {
@@ -920,6 +938,7 @@ impl Owner {
                 let _ = self.resume().await;
             }
             Stop | Quit => {
+                self.stop_tts();
                 let _ = self.interrupt(Terminated).await;
             }
             ToggleMute => {
@@ -934,6 +953,8 @@ impl Owner {
             SetLocale(locale) => {
                 self.local_locale = locale;
                 self.config.locale = locale;
+                self.tts_pt_br
+                    .store(locale == crate::i18n::Locale::PtBr, Ordering::Relaxed);
                 self.overlay.set_locale(locale);
             }
             SetHudAnchor(anchor) => {
