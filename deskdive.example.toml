@@ -144,3 +144,20 @@ hud_scale = 1.0
 # Select it with: deskdive provider route brain muse-bridge
 # Roll back to the Codex brain with:
 #   deskdive provider route brain openai-codex
+
+# Autonomous click gate (frente 7). Absent section = admission unchanged.
+# Present section defaults to mode = "confirm" (every click asks the HUD);
+# autonomous clicking is opt-in per app. Kill-switch, checked on every
+# click with no restart: kill_switch = true, env DESKDIVE_CLICK_KILL=1, or
+# touch ~/.config/deskdive/CLICK_DISABLED. Decisions are audit-logged
+# (redacted JSONL) to ~/.local/state/deskdive/click-audit.jsonl.
+# [click]
+# mode = "confirm"            # confirm | allowlist | all_except_denied
+# allowed_apps = ["deskdive-test"]
+# excluded_apps = []          # never autonomous, always Confirm
+# denied_apps = []            # added to built-ins (keepassxc, bitwarden,
+#                             # 1password, gnome-keyring, kwallet, seahorse,
+#                             # authenticator): never clicked at all
+# max_clicks_per_minute = 10
+# min_interval_ms = 800
+# kill_switch = false

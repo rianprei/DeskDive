@@ -1238,6 +1238,8 @@ impl Owner {
             capture_request: self.capture_request.clone(),
             client_frame: false,
             last: self.last.clone(),
+            click_gate: self.config.click_gate.clone(),
+            click_audit_path: self.config.click_audit_path.clone(),
         }
     }
 

@@ -27,6 +27,9 @@ pub(super) struct Work {
     /// Client captures return to their own slot and never become Brain feedback.
     pub client_frame: bool,
     pub last: Option<Observation>,
+    /// `[click]` gate shared with the owner; `None` = section absent.
+    pub click_gate: Option<super::click_wiring::SharedClickGate>,
+    pub click_audit_path: Option<std::path::PathBuf>,
 }
 
 // A sequence of inconclusive tool results must not drive an unbounded
