@@ -208,6 +208,8 @@ pub struct ControlSettings {
     pub model_timeout_secs: Option<u64>,
     pub ipc_timeout_secs: Option<u64>,
     pub monitor_id: Option<String>,
+    /// Opt-in evdev physical-input monitor on native Wayland (doctor probe).
+    pub wayland_monitor: bool,
     pub verify_roi: Option<Rect>,
     pub action_block_enabled: bool,
     pub x11_repeat_key_gap_ms: Option<u64>,
@@ -228,6 +230,7 @@ impl Default for ControlSettings {
             model_timeout_secs: None,
             ipc_timeout_secs: None,
             monitor_id: None,
+            wayland_monitor: false,
             verify_roi: None,
             action_block_enabled: false,
             x11_repeat_key_gap_ms: None,

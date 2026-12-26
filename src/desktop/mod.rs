@@ -390,6 +390,7 @@ pub enum InputKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InterventionSource {
     XInput2,
+    Evdev,
     Win32LowLevelHook,
     QuartzEventTap,
     Fake,

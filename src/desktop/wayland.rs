@@ -18,6 +18,7 @@ use zbus::{Fd, OwnedVariant, Variant};
 
 mod hyprland;
 mod input;
+mod physical;
 mod window;
 
 use super::kwin::{self, LogicalOutput};
@@ -1430,6 +1431,12 @@ impl Plasma {
 /// A failed connection is distinct from a compositor without layer-shell.
 pub fn has_layer_shell() -> Option<bool> {
     crate::overlay::wayland::has_layer_shell()
+}
+
+/// Read-only check for opt-in `[control] wayland_monitor = true` device access.
+/// Callers must only invoke this when the user opted in.
+pub fn probe_evdev_monitor() -> std::io::Result<usize> {
+    physical::probe()
 }
 
 impl WaylandDesktop {
