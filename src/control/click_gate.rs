@@ -193,10 +193,10 @@ impl ClickGate {
                 break;
             }
         }
-        if let Some(&last) = self.history.back() {
-            if now_ms.saturating_sub(last) < self.cfg.min_interval_ms {
-                return Decision::RequireConfirm("rate_limit_interval");
-            }
+        if let Some(&last) = self.history.back()
+            && now_ms.saturating_sub(last) < self.cfg.min_interval_ms
+        {
+            return Decision::RequireConfirm("rate_limit_interval");
         }
         if self.history.len() as u32 >= self.cfg.max_clicks_per_minute {
             return Decision::RequireConfirm("rate_limit_per_minute");
@@ -267,10 +267,12 @@ mod tests {
         }
     }
     fn gate(mode: ClickMode) -> ClickGate {
-        let mut cfg = ClickConfig::default();
-        cfg.mode = mode;
-        cfg.allowed_apps = vec!["deskdive-test".into()];
-        cfg.excluded_apps = vec!["bank".into()];
+        let cfg = ClickConfig {
+            mode,
+            allowed_apps: vec!["deskdive-test".into()],
+            excluded_apps: vec!["bank".into()],
+            ..ClickConfig::default()
+        };
         ClickGate::new(cfg)
     }
 
@@ -335,10 +337,12 @@ mod tests {
     }
     #[test]
     fn rate_limit_interval_and_minute_cap() {
-        let mut cfg = ClickConfig::default();
-        cfg.mode = ClickMode::AllExceptDenied;
-        cfg.max_clicks_per_minute = 2;
-        cfg.min_interval_ms = 800;
+        let cfg = ClickConfig {
+            mode: ClickMode::AllExceptDenied,
+            max_clicks_per_minute: 2,
+            min_interval_ms: 800,
+            ..ClickConfig::default()
+        };
         let mut g = ClickGate::new(cfg);
         assert_eq!(
             g.decide(&req("files", "Abrir"), 0),

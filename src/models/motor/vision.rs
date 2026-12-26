@@ -73,7 +73,7 @@ impl Http {
         })
     }
 
-    pub fn with_billing(mut self, billing: Billing) -> Self {
+    pub(in crate::models) fn with_billing(mut self, billing: Billing) -> Self {
         self.billing = billing;
         self
     }

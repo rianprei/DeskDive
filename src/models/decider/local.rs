@@ -67,13 +67,10 @@ impl LocalDecider {
             };
             phrase = rest;
         }
-        loop {
-            let Some(rest) = ["could you ", "can you ", "please ", "请", "帮我"]
-                .into_iter()
-                .find_map(|prefix| phrase.strip_prefix(prefix))
-            else {
-                break;
-            };
+        while let Some(rest) = ["could you ", "can you ", "please ", "请", "帮我"]
+            .into_iter()
+            .find_map(|prefix| phrase.strip_prefix(prefix))
+        {
             phrase = rest.trim_start();
         }
         if chatter(phrase) {

@@ -246,17 +246,17 @@ impl CodexTokenManager {
 
     /// A valid access token, refreshing (single-flight) when within skew.
     pub async fn access_token(&self) -> Result<String, ModelError> {
-        if let Ok(session) = self.state.read() {
-            if Self::valid(&session) {
-                return Ok(session.access_token.clone());
-            }
+        if let Ok(session) = self.state.read()
+            && Self::valid(&session)
+        {
+            return Ok(session.access_token.clone());
         }
         let _guard = self.refresh_lock.lock().await;
         // Another caller may have refreshed while this one waited for the lock.
-        if let Ok(session) = self.state.read() {
-            if Self::valid(&session) {
-                return Ok(session.access_token.clone());
-            }
+        if let Ok(session) = self.state.read()
+            && Self::valid(&session)
+        {
+            return Ok(session.access_token.clone());
         }
         let stale = self
             .state

@@ -739,10 +739,10 @@ impl Windows {
             c.destroy_window(kbd)?.check()?;
             self.kbd_checked_at = None;
             if focus == kbd {
-                if let Some(prev) = self.prev_active.take() {
-                    if self.send_active_message(prev).is_ok() {
-                        tracing::info!("[hud-focus] kbd {} destroyed, focus -> {}", kbd, prev);
-                    }
+                if let Some(prev) = self.prev_active.take()
+                    && self.send_active_message(prev).is_ok()
+                {
+                    tracing::info!("[hud-focus] kbd {} destroyed, focus -> {}", kbd, prev);
                 }
             } else {
                 self.prev_active = None;

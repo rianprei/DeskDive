@@ -525,9 +525,7 @@ impl super::RoutePlan {
                 gateway,
                 billing,
                 vision,
-                codex_persist: store
-                    .env_file_path()
-                    .and_then(|path| provider.credential_name.clone().map(|name| (path, name))),
+                codex_persist: store.env_file_path().zip(provider.credential_name.clone()),
             })
         };
 

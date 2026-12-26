@@ -849,7 +849,7 @@ pub async fn run(
     run_with_session(path, hud, None, ipc, ledger).await
 }
 enum Reply {
-    Ipc(IpcRequest, io::Result<IpcResponse>, Option<uuid::Uuid>),
+    Ipc(IpcRequest, Box<io::Result<IpcResponse>>, Option<uuid::Uuid>),
     Process(Action, Output),
 }
 pub async fn run_with_session(
@@ -925,7 +925,7 @@ pub async fn run_with_session(
                 async {
                     Reply::Ipc(
                         IpcRequest::Status,
-                        ipc.request(IpcRequest::Status).await,
+                        Box::new(ipc.request(IpcRequest::Status).await),
                         None,
                     )
                 }
@@ -947,7 +947,7 @@ pub async fn run_with_session(
                     Action::Request(IpcRequest::Status)=>refresh=true,
                     Action::Request(req)=>{
                         let instance=app.status.as_ref().and_then(|s|s.instance.as_ref().map(|i|i.nonce));
-                        jobs.push(async move {let reply=ipc.request(req.clone()).await;Reply::Ipc(req,reply,instance)}.boxed())
+                        jobs.push(async move {let reply=ipc.request(req.clone()).await;Reply::Ipc(req,Box::new(reply),instance)}.boxed())
                     }
                     _=>{
                         hud.locale=app.settings.locale;hud.anchor=app.settings.hud_anchor;
@@ -963,7 +963,7 @@ pub async fn run_with_session(
                         status_in_flight=false;
                         if app.connection==Connection::Starting{
                             if start_pid.is_none(){continue}
-                            if let Ok(IpcResponse::Status(data))=&result && data.instance.as_ref().map(|i|i.pid)!=start_pid{
+                            if let Ok(IpcResponse::Status(data))=&*result && data.instance.as_ref().map(|i|i.pid)!=start_pid{
                                 app.connection=Connection::Unavailable(K::TuiBusy);continue
                             }
                             app.connection=Connection::Checking;
@@ -973,7 +973,7 @@ pub async fn run_with_session(
                         refresh=true;
                         if instance!=app.status.as_ref().and_then(|s|s.instance.as_ref().map(|i|i.nonce)){continue}
                     }
-                    app.receive(&req,result);
+                    app.receive(&req,*result);
                 }
                 Reply::Process(action,result)=>match action{
                     Action::StartDaemon=>{

@@ -43,6 +43,7 @@ impl WakeGate {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn sleeping(&self) -> bool {
         self.enabled && !self.awake
     }

@@ -148,7 +148,7 @@ fn model_dir_variable(name: &str) -> String {
     }
 }
 
-async fn worker(report: &mut Report, name: &str, minor: u8, modules: &str) {
+async fn worker(report: &mut Report, name: &str, minor: u8, modules: &str, hint: String) {
     let directory = format!("engine/{name}/.venv");
     // Installed binaries must never probe paths on the build machine.
     let python = venv_python(&directory);
@@ -165,7 +165,7 @@ async fn worker(report: &mut Report, name: &str, minor: u8, modules: &str) {
         format!("python3.{minor} -m venv {directory} && ")
     };
     let fix = format!(
-        "{setup}{} -m pip install -r engine/{name}/requirements.txt",
+        "{setup}{} -m pip install -r engine/{name}/requirements.txt; run: {hint}",
         python.display()
     );
     report.check(
@@ -835,6 +835,7 @@ pub(crate) async fn models(
             "dexter",
             13,
             "torch transformers lerobot dexter_server vla_protocol msgpack websockets PIL",
+            dexter_hint(),
         )
         .await;
     }
@@ -844,6 +845,7 @@ pub(crate) async fn models(
             "vlx",
             12,
             "torch transformers fla fastapi uvicorn PIL",
+            format!("{} | grounder: {}", vlx_hint(), grounder_hint()),
         )
         .await;
     }
