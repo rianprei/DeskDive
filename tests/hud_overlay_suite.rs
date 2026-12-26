@@ -342,7 +342,15 @@ async fn stop_preempts_action_feedback_and_rejects_stale_work() {
         control.submit(stale, click("inbox")).await.unwrap(),
         ResultMsg::Nack { .. }
     ));
-    assert_eq!(hud.cues.lock().unwrap().len(), before_stop);
+    // No action feedback leaks past stop; frente 5 may add exactly
+    // one visible Error cue for the aborted work.
+    let cues = hud.cues.lock().unwrap();
+    assert!(
+        cues.len() == before_stop
+            || (cues.len() == before_stop + 1
+                && matches!(cues.last().unwrap().kind, HudCueKind::Error(_))),
+        "{cues:?}"
+    );
 }
 
 #[tokio::test]

@@ -19,7 +19,7 @@ use deskdive::{
         MotorGoal, MotorStatus, NoopDecider, Output, ProfileConfig, Target, TimedPointerState,
         Verdict, verify,
     },
-    overlay::{HudCueKind, OverlayEvent, OverlayShape, PillState},
+    overlay::{HudCueKind, HudErrorKind, OverlayEvent, OverlayShape, PillState},
     ui_copy::ERR_DRIFT_CANCELLED,
 };
 use futures::{Stream, StreamExt, future::BoxFuture, stream::BoxStream};
@@ -948,7 +948,11 @@ async fn cancelling_during_review_recheck_cannot_leak_action_cues() {
     assert!(click_confirm(&hud.io, &control, id).await.is_err());
     assert_eq!(hud.io.goals.lock().unwrap().len(), 1);
     assert!(hud.io.applied.lock().unwrap().is_empty());
-    assert!(hud.cues.lock().unwrap().is_empty());
+    // No action cues leak; the only cue is frente 5's intentional
+    // visible Error for the user-denied reviewed action.
+    let cues = hud.cues.lock().unwrap();
+    assert_eq!(cues.len(), 1, "{cues:?}");
+    assert!(matches!(cues[0].kind, HudCueKind::Error(HudErrorKind::Action)));
 }
 
 #[tokio::test]
