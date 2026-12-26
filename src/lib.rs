@@ -17,6 +17,7 @@ pub mod overlay;
 pub mod session;
 pub mod telemetry;
 pub mod tray;
+pub mod tts_barge;
 pub mod tui;
 #[rustfmt::skip]
 pub mod ui_copy;

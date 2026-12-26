@@ -246,6 +246,8 @@ impl Owner {
     pub(super) async fn set_muted(&mut self, muted: bool) {
         self.muted = muted;
         if muted {
+            // Mute cala também a voz falando, não só o mic.
+            self.stop_tts();
             self.partial(String::new());
             self.speech = None;
             if self.status.state == Listening {
@@ -332,6 +334,11 @@ impl Owner {
         if matches!(state, Paused | Terminated | Editing) {
             self.authority.revoke();
             self.voice_grant = None;
+        }
+        if state == Terminated {
+            // Stop (HUD/controle/voz) cala a voz; Paused mantém o
+            // comportamento de falar a reply já recebida.
+            self.stop_tts();
         }
         let leaving_running = self.status.state == Running && state == Listening;
         self.overlay.invalidate_feedback(self.status.generation_id);

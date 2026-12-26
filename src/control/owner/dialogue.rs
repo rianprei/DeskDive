@@ -2,7 +2,7 @@
 //! a local confirmer can receive the final outcome of a reviewed action.
 use futures::{FutureExt, stream};
 use std::{
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     task::Poll,
 };
 use tokio::sync::Notify;
@@ -13,6 +13,7 @@ use crate::models::{
     AddressabilityVerdict, OutputId, PlaybackKey, TurnAuthority,
     brain::{PromptEpoch, history::SessionMemory},
 };
+use crate::tts_barge::{BargeAction, BargeInGate, CommandBuilder, SentenceSegmenter, SpeechQueue};
 
 const DEFERRED_LIMIT: usize = 256;
 const MAX_QUEUED_UPDATES: usize = 8;
@@ -600,54 +601,77 @@ impl Microphone {
     }
 }
 
-/// Speak via Piper (neural, offline) streaming raw PCM into paplay.
-/// Returns false when piper or the voice model is missing so the caller
-/// falls back to espeak-ng. Runs on a detached thread: HUD never blocks.
-fn speak_piper(text: &str) -> bool {
-    use std::io::Write;
-    let home = std::env::var("HOME").unwrap_or_default();
-    let base = format!("{home}/.local/share/deskdive-tts");
-    let bin =
-        std::env::var("DESKDIVE_PIPER_BIN").unwrap_or_else(|_| format!("{base}/venv/bin/piper"));
-    let voice_sel = std::env::var("DESKDIVE_TTS_VOICE").unwrap_or_else(|_| "faber".into());
-    let model = if voice_sel.ends_with(".onnx") {
-        voice_sel.clone()
-    } else {
-        format!("{base}/voices/pt_BR-{voice_sel}-medium.onnx")
-    };
-    if !std::path::Path::new(&bin).exists() || !std::path::Path::new(&model).exists() {
-        return false;
-    }
-    let text = text.to_string();
-    let _ = writeln!(std::io::stderr(), "[tts] piper voice={voice_sel}");
-    std::thread::spawn(move || {
-        let mut piper = match std::process::Command::new(&bin)
-            .args(["--model", &model, "--output-raw"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(child) => child,
-            Err(_) => return,
-        };
-        if let Some(mut stdin) = piper.stdin.take() {
-            let _ = writeln!(stdin, "{text}");
+/// Fila de fala (frente 4): 1 Child por sentença, handle p/ kill do
+/// pipeline inteiro, gate de barge-in/anti-eco. Wake words da mesma fonte
+/// do gate atual (config.wake_words), + saudações pt; sem wake configurado,
+/// o nome do produto ainda interrompe a fala.
+pub(super) fn new_tts_gate(wake_words: &[String], pt_br: Arc<AtomicBool>) -> BargeInGate {
+    let mut words: Vec<String> = Vec::new();
+    for word in wake_words.iter().filter(|w| !w.trim().is_empty()) {
+        words.push(word.clone());
+        for greet in ["oi", "ola", "hey", "eai"] {
+            words.push(format!("{greet} {word}"));
         }
-        if let Some(stdout) = piper.stdout.take() {
-            let mut player = std::process::Command::new("paplay")
-                .args(["--raw", "--rate=22050", "--format=s16le", "--channels=1"])
-                .stdin(stdout)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
-            if let Ok(child) = &mut player {
-                let _ = child.wait();
+    }
+    if words.is_empty() {
+        words.push("deskdive".into());
+    }
+    BargeInGate::new(SpeechQueue::spawn(tts_builder(pt_br)), words)
+}
+
+fn in_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+}
+
+/// Builder de UMA sentença: Piper pt-BR (faber/cadu) streaming raw PCM
+/// p/ paplay, espeak-ng de fallback — mesma escolha/env de antes
+/// (DESKDIVE_TTS=espeak força, DESKDIVE_TTS_VOICE/DESKDIVE_PIPER_BIN),
+/// resolvida por sentença. O texto vai pelo stdin (a fila escreve e
+/// fecha), nunca interpolado em shell: bin/modelo são $0/$1.
+fn tts_builder(pt_br: Arc<AtomicBool>) -> CommandBuilder {
+    Arc::new(move |_sentence: &str| {
+        let pt = pt_br.load(Ordering::Relaxed);
+        if pt && std::env::var("DESKDIVE_TTS").as_deref() != Ok("espeak") {
+            let home = std::env::var("HOME").unwrap_or_default();
+            let base = format!("{home}/.local/share/deskdive-tts");
+            let bin = std::env::var("DESKDIVE_PIPER_BIN")
+                .unwrap_or_else(|_| format!("{base}/venv/bin/piper"));
+            let voice_sel = std::env::var("DESKDIVE_TTS_VOICE").unwrap_or_else(|_| "faber".into());
+            let model = if voice_sel.ends_with(".onnx") {
+                voice_sel.clone()
+            } else {
+                format!("{base}/voices/pt_BR-{voice_sel}-medium.onnx")
+            };
+            if std::path::Path::new(&bin).exists() && std::path::Path::new(&model).exists() {
+                static LOGGED: AtomicBool = AtomicBool::new(false);
+                if !LOGGED.swap(true, Ordering::Relaxed) {
+                    let _ = std::io::Write::write_fmt(
+                        &mut std::io::stderr(),
+                        format_args!("[tts] piper voice={voice_sel} por sentença\n"),
+                    );
+                }
+                let mut cmd = std::process::Command::new("sh");
+                cmd.args([
+                    "-c",
+                    "exec \"$0\" --model \"$1\" --output-raw | paplay --raw --rate=22050 --format=s16le --channels=1",
+                    &bin,
+                    &model,
+                ]);
+                return cmd;
             }
         }
-        let _ = piper.wait();
-    });
-    true
+        let voice = if pt { "pt-br" } else { "en" };
+        if in_path("espeak-ng") {
+            let mut cmd = std::process::Command::new("espeak-ng");
+            cmd.args(["-v", voice, "-s", "165"]); // texto pelo stdin
+            cmd
+        } else {
+            let mut cmd = std::process::Command::new("spd-say");
+            cmd.args(["-l", voice, "-w"]); // texto pelo stdin, espera terminar
+            cmd
+        }
+    })
 }
 
 impl Owner {
@@ -683,8 +707,12 @@ impl Owner {
     }
 
     /// A local turn just started: shield it from the submit's own input
-    /// and clear the previous reply from the HUD.
+    /// and clear the previous reply from the HUD. A fala da reply anterior
+    /// cala aqui: comando novo tem prioridade sobre TTS em andamento.
     pub(super) fn arm_local_turn(&mut self) {
+        self.tts_gate.stop_from_ui();
+        self.tts_segmenter = SentenceSegmenter::new();
+        self.reply_tts_started = false;
         self.submit_grace_until = Some(Instant::now() + Duration::from_millis(1500));
         self.key_grace_until = matches!(
             self.command_origin,
@@ -697,55 +725,61 @@ impl Owner {
         self.feedback().send(HudCueKind::Reply(String::new()));
     }
 
-    /// Speak the accumulated reply with a local TTS when the brain has no
-    /// audio output of its own. Best-effort: no TTS binary, no speech.
-    pub(super) fn speak_reply(&mut self) {
-        if self.reply_spoken || self.muted || self.models.capabilities.brain_audio_output {
-            return;
-        }
-        if !matches!(
-            self.command_origin,
-            None | Some(
-                CommandOrigin::LocalText
-                    | CommandOrigin::CommittedSpeech
-                    | CommandOrigin::Cli
-                    | CommandOrigin::Tui
+    fn tts_eligible(&self) -> bool {
+        !self.reply_spoken
+            && !self.muted
+            && !self.models.capabilities.brain_audio_output
+            && matches!(
+                self.command_origin,
+                None | Some(
+                    CommandOrigin::LocalText
+                        | CommandOrigin::CommittedSpeech
+                        | CommandOrigin::Cli
+                        | CommandOrigin::Tui
+                )
             )
-        ) {
+    }
+
+    /// Delta da reply em streaming: sentença completa fala já, sem
+    /// esperar o fim do turno. Inelegível não consome o segmenter — se
+    /// ficar elegível até o fim, speak_reply segmenta o texto final.
+    fn feed_reply_delta(&mut self, text: &str) {
+        if !self.tts_eligible() {
             return;
         }
-        let text = self.reply_text.trim().to_string();
-        if text.is_empty() {
+        self.reply_tts_started = true;
+        for sentence in self.tts_segmenter.push(text) {
+            self.tts_gate.queue.speak(sentence);
+        }
+    }
+
+    /// Stop/mute do HUD, Stop do controle e "para aí" chamam isto: cala a
+    /// voz falando (kill do pipeline), descarta pendentes e suprime o
+    /// resto da reply em geração. Não mexe no turno em si.
+    pub(super) fn stop_tts(&mut self) {
+        self.tts_gate.stop_from_ui();
+        self.reply_spoken = true;
+        self.tts_segmenter = SentenceSegmenter::new();
+    }
+
+    /// Fim da reply (Finished/Paused): fala o resto — flush do segmenter
+    /// se já falava em streaming, ou o texto final segmentado sentença a
+    /// sentença quando o streaming não chegou/elegibilidade veio tarde.
+    pub(super) fn speak_reply(&mut self) {
+        if !self.tts_eligible() {
             return;
         }
         self.reply_spoken = true;
-        let pt_br = self.config.locale == crate::i18n::Locale::PtBr;
-        // Neural local TTS first (Piper pt-BR); espeak-ng stays as fallback.
-        // DESKDIVE_TTS=espeak forces the old voice; DESKDIVE_TTS_VOICE picks
-        // a voice name (faber, cadu) or a full .onnx path.
-        if pt_br && std::env::var("DESKDIVE_TTS").as_deref() != Ok("espeak") {
-            if speak_piper(&text) {
-                return;
-            }
+        let mut sentences = Vec::new();
+        if self.reply_tts_started {
+            sentences.extend(self.tts_segmenter.flush());
+        } else {
+            let text = self.reply_text.trim().to_string();
+            sentences.extend(self.tts_segmenter.push(&text));
+            sentences.extend(self.tts_segmenter.flush());
         }
-        let voice = if pt_br { "pt-br" } else { "en" };
-        let _ = std::io::Write::write_fmt(
-            &mut std::io::stderr(),
-            format_args!("[tts] espeak-ng voice={voice}\n"),
-        );
-        let spawned = std::process::Command::new("espeak-ng")
-            .args(["-v", voice, "-s", "165", "--", &text])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        if spawned.is_err() {
-            let _ = std::process::Command::new("spd-say")
-                .args(["-l", voice, "--", &text])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
+        for sentence in sentences {
+            self.tts_gate.queue.speak(sentence);
         }
     }
 
@@ -1416,6 +1450,7 @@ impl Owner {
             }
             BrainEvent::TextDelta(text) => {
                 self.reply_text.push_str(&text);
+                self.feed_reply_delta(&text);
                 let shown: String = self
                     .reply_text
                     .chars()
@@ -1660,7 +1695,7 @@ impl Owner {
     }
 
     pub(super) async fn speech_event(&mut self, input: VoiceInput) {
-        let event = match input {
+        let mut event = match input {
             VoiceInput::Raw(event) => event,
             VoiceInput::Decided {
                 origin,
@@ -1698,6 +1733,72 @@ impl Owner {
                 return;
             }
         };
+        // Barge-in (frente 4): toda transcrição passa pelo gate ANTES do
+        // wake atual, inclusive durante a fala do TTS. Partial em ducking
+        // é descartado (não mostra, não checa endereço, não para em
+        // "para..." incompleto de "para onde"); o Final decide
+        // stop/wake/eco. Fora da fala, PassThrough = fluxo intacto.
+        {
+            let transcript = match &event {
+                Some(Ok(SpeechEvent::Partial(text))) => Some((text.clone(), false)),
+                Some(Ok(SpeechEvent::Final(text))) => Some((text.clone(), true)),
+                _ => None,
+            };
+            if let Some((text, committed)) = transcript {
+                let now = std::time::Instant::now();
+                if !committed {
+                    if self.tts_gate.queue.mic_gated(now) || self.tts_gate.queue.is_echo(&text, now)
+                    {
+                        return;
+                    }
+                } else {
+                    match self.tts_gate.on_transcript(&text, now) {
+                        BargeAction::PassThrough => {}
+                        BargeAction::IgnoreEcho | BargeAction::Ducked => {
+                            if let Some(mic) = &mut self.speech {
+                                mic.check = None;
+                            }
+                            self.partial(String::new());
+                            return;
+                        }
+                        BargeAction::Stopped(_) => {
+                            // Já calou; suprime o resto da reply em geração
+                            // e não vira turno.
+                            self.reply_spoken = true;
+                            self.tts_segmenter = SentenceSegmenter::new();
+                            if let Some(mic) = &mut self.speech {
+                                mic.check = None;
+                            }
+                            self.partial(String::new());
+                            if self.status.state == Ready {
+                                self.status.state = Listening;
+                                let _ = self.present().await;
+                            }
+                            return;
+                        }
+                        BargeAction::InterruptAndListen { rest } => {
+                            self.reply_spoken = true;
+                            self.tts_segmenter = SentenceSegmenter::new();
+                            // Acorda o gate atual p/ o resto não cair no
+                            // Ignored do wake; o resto segue o fluxo normal.
+                            let _ = self.wake.hear(&text);
+                            if rest.trim().is_empty() {
+                                if let Some(mic) = &mut self.speech {
+                                    mic.check = None;
+                                }
+                                self.partial(String::new());
+                                if self.status.state == Ready {
+                                    self.status.state = Listening;
+                                    let _ = self.present().await;
+                                }
+                                return;
+                            }
+                            event = Some(Ok(SpeechEvent::Final(rest)));
+                        }
+                    }
+                }
+            }
+        }
         if matches!(self.status.state, Running | Reviewing)
             && let Some(Ok(speech)) = &event
         {
