@@ -9,8 +9,9 @@ homepage = "https://lymvista.github.io/DeskDive/"
 license = "MIT OR Apache-2.0"
 
 [features]
-default = ["tray"]
+default = ["tray", "a11y"]
 tray = ["dep:zbus", "zbus/service"]
+a11y = ["dep:zbus"]
 wayland = [
     "dep:bitflags",
     "dep:libc",

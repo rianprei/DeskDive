@@ -189,6 +189,10 @@ pub enum Command {
         #[arg(long, value_enum, default_value_t = Hud::Always)]
         hud: Hud,
     },
+    /// Semantic desktop eye/hand over AT-SPI2: find and act without coordinates.
+    #[cfg(all(target_os = "linux", feature = "a11y"))]
+    #[command(subcommand, after_help = examples!("a11y find Relogio --app plasmashell", "a11y act Relogio --app plasmashell", "a11y marks --out /tmp/marks.png --ocr"))]
+    A11y(A11yCommand),
     /// Register this executable's KDE desktop entry for KWin Wayland permissions.
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     #[command(after_help = examples!("register", "register --overwrite"))]
@@ -225,6 +229,68 @@ impl Cli {
         }
     }
 }
+#[cfg(all(target_os = "linux", feature = "a11y"))]
+#[derive(Subcommand)]
+pub enum A11yCommand {
+    /// List applications registered on the AT-SPI bus.
+    Apps,
+    /// Dump the bounded accessibility tree (browsers excluded unless named).
+    Tree {
+        #[arg(long)]
+        app: Option<String>,
+        #[arg(long, default_value_t = 14)]
+        max_depth: usize,
+        #[arg(long, default_value_t = 4000)]
+        limit: usize,
+    },
+    /// Find elements by name/role/app substring.
+    Find {
+        query: String,
+        #[arg(long)]
+        app: Option<String>,
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Perform a toolkit action (Press by default) with no coordinates.
+    /// Ambiguous matches are refused unless --index picks one.
+    Act {
+        query: String,
+        #[arg(long)]
+        app: Option<String>,
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long)]
+        action: Option<String>,
+        #[arg(long)]
+        index: Option<usize>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Set-of-marks: number visible elements over a screenshot.
+    Marks {
+        #[arg(long)]
+        app: Option<String>,
+        /// Existing screenshot PNG; captures silently when omitted.
+        #[arg(long)]
+        image: Option<PathBuf>,
+        /// Annotated output PNG.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Merge OCR word boxes where AT-SPI has none.
+        #[arg(long)]
+        ocr: bool,
+        /// Template image to locate by correlation.
+        #[arg(long)]
+        template: Option<PathBuf>,
+        #[arg(long, default_value_t = 120)]
+        limit: usize,
+    },
+    /// Window geometry from KWin scripting (read-only).
+    Windows,
+}
+
 #[derive(Subcommand)]
 pub enum ConfigCommand {
     Show,
@@ -332,6 +398,19 @@ pub enum MemoryCommand {
 #[derive(Subcommand)]
 pub enum SessionCommand {
     Status,
+    /// Submit a task to the resident daemon over local IPC and wait for
+    /// its reply. This is the programmatic channel for external agents:
+    /// no typing into a terminal or the HUD, no voice. The turn runs in
+    /// the same control loop (tools, HUD, click review gate) as a
+    /// spoken or typed command.
+    Prompt {
+        /// Seconds to wait for the turn to finish (clamped to 1..=3600).
+        #[arg(long, default_value_t = 600)]
+        timeout_secs: u64,
+        /// Task text for the resident session.
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+    },
     Reset,
     Pause,
     Resume,
@@ -447,14 +526,40 @@ pub async fn dispatch_session(
     ipc: &dyn DaemonIpc,
     action: SessionCommand,
 ) -> io::Result<IpcResponse> {
-    ipc.request(match action {
-        SessionCommand::Status => IpcRequest::Status,
-        SessionCommand::Pause => IpcRequest::Pause,
-        SessionCommand::Resume => IpcRequest::Resume,
-        SessionCommand::Stop => IpcRequest::Stop,
-        SessionCommand::Reset => IpcRequest::ResetSession,
-    })
-    .await
+    match action {
+        SessionCommand::Prompt { text, .. } => {
+            let text = text.join(" ");
+            if text.trim().is_empty() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty_prompt"));
+            }
+            // Negotiate first, exactly like IpcHost::prompt: only a daemon
+            // advertising prompt_reply gets PromptWithReport, pinned to
+            // that instance by nonce so a replaced daemon never runs it.
+            // A failed or uncertain reply is never replayed.
+            let instance = match ipc.request(IpcRequest::Status).await? {
+                IpcResponse::Status(status) if status.prompt_reply => status.instance,
+                IpcResponse::Status(_) => None,
+                _ => {
+                    return Err(io::Error::other("unexpected IPC status response"));
+                }
+            };
+            match instance {
+                Some(instance) => {
+                    ipc.request(IpcRequest::PromptWithReport {
+                        text,
+                        nonce: instance.nonce,
+                    })
+                    .await
+                }
+                None => ipc.request(IpcRequest::Prompt { text }).await,
+            }
+        }
+        SessionCommand::Status => ipc.request(IpcRequest::Status).await,
+        SessionCommand::Pause => ipc.request(IpcRequest::Pause).await,
+        SessionCommand::Resume => ipc.request(IpcRequest::Resume).await,
+        SessionCommand::Stop => ipc.request(IpcRequest::Stop).await,
+        SessionCommand::Reset => ipc.request(IpcRequest::ResetSession).await,
+    }
 }
 pub async fn dispatch_uplink(
     ipc: &dyn DaemonIpc,

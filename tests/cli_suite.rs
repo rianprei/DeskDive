@@ -1987,7 +1987,8 @@ mod terminal_contracts {
         cli::*,
         config::{AppConfig, MemoryStore},
         connect::{ConnectOutcome::*, HostKind},
-        daemon::{DaemonIpc, IpcRequest, IpcResponse},
+        control::{CommandOutcome, ControlStatus, SessionState},
+        daemon::{DaemonIpc, DaemonStatus, InstanceMetadata, IpcRequest, IpcResponse},
         i18n::Locale,
         telemetry::JsonlLedger,
     };
@@ -2002,6 +2003,7 @@ mod terminal_contracts {
             "memory reload",
             "memory edit",
             "session reset",
+            "session prompt hello world",
             "session pause",
             "session resume",
             "session stop",
@@ -2264,6 +2266,86 @@ mod terminal_contracts {
             assert_eq!(change(false), AlreadyDisconnected, "{raw}");
             assert_eq!(fs::read_to_string(&path).unwrap(), raw);
         }
+    }
+    #[tokio::test]
+    async fn session_prompt_negotiates_report_over_ipc() {
+        struct Peer {
+            seen: Mutex<Vec<IpcRequest>>,
+            nonce: uuid::Uuid,
+        }
+        impl DaemonIpc for Peer {
+            fn request(
+                &self,
+                request: IpcRequest,
+            ) -> futures::future::BoxFuture<'_, io::Result<IpcResponse>> {
+                Box::pin(async move {
+                    self.seen.lock().unwrap().push(request.clone());
+                    Ok(match request {
+                        IpcRequest::Status => IpcResponse::Status(DaemonStatus {
+                            session: ControlStatus {
+                                state: SessionState::Ready,
+                                session_id: "peer".into(),
+                                generation_id: 1,
+                                scene_revision: 0,
+                                observation_id: None,
+                                next_seq: 1,
+                                review_id: None,
+                                execution_epoch: Default::default(),
+                                grant_owner: None,
+                                hud_command: None,
+                                client_busy: false,
+                                hud_hidden: false,
+                            },
+                            grant_owner: None,
+                            settings: Default::default(),
+                            active_route: None,
+                            active_jobs: 0,
+                            permission_pending: false,
+                            capture_regions: true,
+                            prompt_reply: true,
+                            instance: Some(InstanceMetadata {
+                                pid: 1,
+                                nonce: self.nonce,
+                                protocol_version: deskdive::host::IPC_PROTOCOL_VERSION,
+                            }),
+                        }),
+                        IpcRequest::PromptWithReport { nonce, .. } if nonce == self.nonce => {
+                            IpcResponse::PromptReport {
+                                outcome: CommandOutcome::Completed,
+                                text: Some("done".into()),
+                            }
+                        }
+                        _ => IpcResponse::Error {
+                            code: "invalid_request".into(),
+                            message: "unexpected".into(),
+                        },
+                    })
+                })
+            }
+        }
+        let nonce = uuid::Uuid::new_v4();
+        let peer = Peer {
+            seen: Mutex::new(Vec::new()),
+            nonce,
+        };
+        let reply = dispatch_session(
+            &peer,
+            SessionCommand::Prompt {
+                timeout_secs: 600,
+                text: vec!["hello".into(), "world".into()],
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            reply,
+            IpcResponse::PromptReport { text: Some(text), .. } if text == "done"
+        ));
+        assert!(matches!(
+            peer.seen.lock().unwrap().as_slice(),
+            [IpcRequest::Status, IpcRequest::PromptWithReport { text, nonce: sent }]
+                if text == "hello world" && *sent == nonce
+        ));
     }
     #[derive(Default)]
     struct Recorder(Mutex<Vec<IpcRequest>>);

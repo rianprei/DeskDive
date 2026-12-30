@@ -129,3 +129,59 @@ Pass `--headless` to keep desktop tools available without rendering the floating
 ```
 
 Coordinates are fractions `[0,1]` of the full selected monitor or virtual desktop, never pixels and never nested inside a previous crop. On mixed-DPI desktops this captures the requested area at native pixels before `max_size` scaling. Regions that overshoot the right or bottom edge are clamped; pixel-scale extents, negative origins, zero dimensions and malformed values are rejected. `region` cannot be combined with pixel `roi`; `roi` keeps full-source normalized action bounds while a `region` observation makes normalized `desktop_act` points relative to the crop. Subsequent model point actions use the crop until `inspect` without a region resets the full view.
+
+## Canal de tools externo (Muse pensa, DeskDive faz) — 2026-12-30
+
+O residente correto é daemon com IPC, sem kitty:
+`deskdive --session hybrid daemon run` (unit user `deskdive.service` via
+`~/.local/bin/deskdive-launch.sh`). Socket Unix local
+`~/.config/deskdive/run/deskdive.sock` (0600). Um cliente externo chama as tools
+de desktop direto e decide passo a passo — nada de digitar em kitty/HUD nem
+mandar prompt pra outro cérebro:
+
+```bash
+deskdive --json session status
+deskdive-tool observe /tmp/frame.jpg 1280 720
+deskdive-tool act /tmp/after.jpg '{"click":{"target":{"point":{"x":0.25,"y":0.5}},"button":"left","count":1}}'
+deskdive-tool act /tmp/after.jpg '{"drag":{"from":{"point":{"x":0.11,"y":0.6}},"to":{"point":{"x":0.33,"y":0.7}}}}'
+deskdive-tool act /tmp/after.jpg '{"key":{"chord":["F2"]}}'
+```
+
+`scripts/deskdive-tool.py` (instalado em `~/.local/bin/deskdive-tool`) fala MCP
+stdio com `deskdive mcp`, que anexa ao daemon via IPC; `act` usa envelope
+implícito (sem observe prévio) e retorna meta + JPEG pós-ação com sha256.
+Coordenadas são frações 0..1 da tela. Gate de review de clique, HUD, voz/STT/
+Piper e cérebro muse-bridge seguem os mesmos. Movimento ambiente do mouse em
+Ready/Listening não é takeover (o cliente decide entre observe e act);
+clique/tecla físicos continuam takeover. `deskdive session prompt "..."`
+existe como canal secundário de delegação, não é o loop principal.
+Rollback: backup em `~/Documentos/mods/DeskDive-backups/integra_20261230_193118/`
+(binário, launch, watchdog, units, config) — restaurar e
+`systemctl --user daemon-reload && systemctl --user restart deskdive.service`.
+
+## Semantic eye/hand: `deskdive a11y` (AT-SPI2, fase 1 computer use)
+
+Muse pensa e decide passo a passo; o DeskDive executa e reporta. Além do
+canal observe/act por coordenada, o subcomando `a11y` (Linux, feature
+`a11y`, zbus direto no barramento AT-SPI2) observa a árvore semântica e
+age pelo toolkit (`Action.DoAction`), sem coordenada:
+
+```bash
+deskdive --json a11y apps
+deskdive --json a11y find 'Relógio digital' --app plasmashell
+deskdive --json a11y act 'Relógio digital' --app plasmashell [--dry-run] [--index N]
+deskdive --json a11y marks --app plasmashell --out /tmp/marks.png --ocr
+deskdive --json a11y windows   # geometria KWin via scripting, read-only
+deskdive-tool find 'Volume' --app plasmashell
+deskdive-tool act-a11y 'Volume do áudio' --app plasmashell
+deskdive-tool marks /tmp/marks.png --app plasmashell --ocr
+```
+
+Snapshot limitado (4000 nós, profundidade 14, `truncated` explícito),
+ambiguidade recusada sem `--index`, ações revalidadas antes do DoAction,
+sem replay de ação ambígua. Browsers ficam fora da árvore salvo `--app`
+explícito (conteúdo de página não vaza por padrão). Set-of-marks numera
+elementos visíveis (AT-SPI `showing` + OCR tesseract + template por
+correlação) sobre screenshot silencioso (spectacle); cada mark traz
+bounds medidos e ponto 0..1 compatível com `desktop_act`. Design
+informado por agent-sh/computer-use-linux (MIT); implementação própria.

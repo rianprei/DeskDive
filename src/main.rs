@@ -9,7 +9,7 @@ use deskdive::{
     audio, bench,
     cli::{
         Cli, Command, DaemonCommand, DaemonProcess, ExitStatusCode, Hud, ManagementError,
-        bare_command, dispatch_config, dispatch_credentials, dispatch_management,
+        SessionCommand, bare_command, dispatch_config, dispatch_credentials, dispatch_management,
         dispatch_provider, dispatch_session, dispatch_uplink, ipc_management_output,
         ipc_permission_denied_error, machine_error, print_result,
     },
@@ -845,6 +845,14 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
         }
         return Ok(());
     }
+    #[cfg(all(target_os = "linux", feature = "a11y"))]
+    if let Some(Command::A11y(action)) = cli.command.take() {
+        let value = deskdive::a11y::run(action, cli.json)
+            .await
+            .map_err(|e| -> Error { e.into() })?;
+        print_result(&value, true)?;
+        return Ok(());
+    }
     // These commands must work before onboarding and never start a desktop.
     match cli.command.take() {
         Some(Command::Credential(action)) => {
@@ -916,7 +924,16 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
             return Ok(());
         }
         Some(Command::Session(_)) | Some(Command::Uplink { .. }) => {
-            let ipc = LocalIpcClient::connect_default();
+            // A prompt turn can run for minutes (vision + tools + review
+            // gate); the default 15s IPC timeout would abandon it.
+            let ipc = match &cli.command {
+                Some(Command::Session(SessionCommand::Prompt { timeout_secs, .. })) => {
+                    LocalIpcClient::connect_default().with_timeout(std::time::Duration::from_secs(
+                        (*timeout_secs).clamp(1, 3600),
+                    ))
+                }
+                _ => LocalIpcClient::connect_default(),
+            };
             let result = match cli.command.take() {
                 Some(Command::Session(action)) => dispatch_session(&ipc, action).await,
                 Some(Command::Uplink { action }) => {

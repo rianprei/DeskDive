@@ -117,3 +117,8 @@ THIRD_PARTY_LICENSES/tiny-skia-BSD-3-Clause.txt
 THIRD_PARTY_LICENSES/wlr-protocols-MIT.txt
 THIRD_PARTY_LICENSES/zbus-MIT.txt
 THIRD_PARTY_LICENSES/zocket-MIT.txt
+
+computer-use-linux
+Copyright 2026 Avi Fenesh
+https://github.com/agent-sh/computer-use-linux
+Semantic AT-SPI snapshot/selector design reference for `deskdive a11y`. MIT.

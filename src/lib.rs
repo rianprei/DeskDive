@@ -1,3 +1,5 @@
+#[cfg(all(target_os = "linux", feature = "a11y"))]
+pub mod a11y;
 pub mod audio;
 pub mod bench;
 pub mod cli;

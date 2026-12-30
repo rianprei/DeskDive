@@ -885,7 +885,18 @@ impl Owner {
             InputKind::Key { pressed, .. } => pressed,
             // The user must be able to move the pointer to a trusted decision.
             InputKind::Motion { dx, dy } => {
+                // An external tool client (MCP) decides between calls:
+                // observe, think, act. Ambient pointer motion in that
+                // gap is not a takeover, or the loop can never act while
+                // the user touches the mouse. A click or key still is,
+                // and motion during an executing job still pauses.
+                // Observe does not hold the Mcp grant (only submit
+                // does), so key the gap on the idle states an external
+                // tool client sits in between observe and act.
+                let tool_gap =
+                    matches!(self.status.state, Ready | Listening) && self.pending.is_none();
                 running
+                    && !tool_gap
                     && dx.hypot(dy) > self.config.deadband_px
                     && self.overlay.active_trusted().is_none()
             }
