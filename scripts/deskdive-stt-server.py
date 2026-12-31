@@ -43,6 +43,7 @@ def transcribe(
     model: str = Form("whisper-1"),
     language: str | None = Form(None),
     prompt: str | None = Form(None),
+    response_format: str = Form("json"),
 ) -> dict:
     import io
     import wave
@@ -75,10 +76,25 @@ def transcribe(
     peak = float(abs(samples).max()) if samples.size else 0.0
     if 0.0 < peak < 0.9:
         samples = samples * min(8.0, 0.9 / peak)
-    segments, _ = app.state.model.transcribe(
+    segments, info = app.state.model.transcribe(
         samples, language=language, vad_filter=True, initial_prompt=prompt or PROMPT, beam_size=int(os.environ.get("STT_BEAM","1")), condition_on_previous_text=False
     )
-    text = "".join(seg.text for seg in segments).strip()
+    seg_list = list(segments)
+    text = "".join(seg.text for seg in seg_list).strip()
+    if response_format == "verbose_json":
+        # Perception timeline needs per-segment timestamps (additive:
+        # plain json callers keep getting exactly {"text": ...}).
+        return {
+            "text": text,
+            "language": getattr(info, "language", language),
+            "duration": round(len(samples) / 16000.0, 3),
+            "segments": [
+                {"start": round(float(seg.start), 3),
+                 "end": round(float(seg.end), 3),
+                 "text": seg.text.strip()}
+                for seg in seg_list
+            ],
+        }
     return {"text": text}
 
 

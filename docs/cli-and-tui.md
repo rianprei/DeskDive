@@ -185,3 +185,20 @@ elementos visíveis (AT-SPI `showing` + OCR tesseract + template por
 correlação) sobre screenshot silencioso (spectacle); cada mark traz
 bounds medidos e ponto 0..1 compatível com `desktop_act`. Design
 informado por agent-sh/computer-use-linux (MIT); implementação própria.
+
+## Percepção vídeo+áudio: `deskdive-tool perceive|watch|recent`
+
+Timeline fundida (keyframes de cena + amostragem adaptativa como imagens
+reais, OCR, transcrição local com timestamps, eventos sonoros) e ring
+buffer "o que acabou de acontecer" só com ativação explícita
+(`--yes-i-want-recording`, retenção curta, indicador + notificação,
+`watch wipe` apaga). Detalhe, guardrails e prova:
+`docs/percepcao-video-audio.md`.
+
+```bash
+deskdive-tool perceive analyze ~/Videos/clipe.mp4
+deskdive-tool perceive capture --source screen --duration 15 --audio monitor
+deskdive-tool watch start --source screen --audio monitor --yes-i-want-recording
+deskdive-tool recent --seconds 60
+deskdive-tool watch stop && deskdive-tool watch wipe
+```

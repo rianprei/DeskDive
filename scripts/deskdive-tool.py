@@ -15,6 +15,11 @@ Usage:
   deskdive-tool.py act-a11y <query> [--app X] [--index N] [--dry-run]
   deskdive-tool.py marks <out.png> [--app X] [--ocr]     (set-of-marks)
   deskdive-tool.py apps | windows
+  deskdive-tool.py perceive analyze <video> [--max-frames N] [--lang pt]
+  deskdive-tool.py perceive capture --source screen|window --duration S
+                   [--audio mic|monitor|both|none] [--dry-run]
+  deskdive-tool.py watch start|stop|status|wipe [--yes-i-want-recording]
+  deskdive-tool.py recent [--seconds 60]   (what just happened, ring)
 
 Action examples (coordinates are fractions 0..1 of the observed frame):
   {"click":{"target":{"point":{"x":0.5,"y":0.5}},"button":"left","count":1}}
@@ -90,6 +95,19 @@ def main():
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
     cmd = sys.argv[1]
+    # Perception channel (video+audio timeline, ring buffer): local
+    # module next to this script in the repo, or installed alongside.
+    if cmd in ("perceive", "watch", "recent"):
+        here = os.path.dirname(os.path.abspath(__file__))
+        candidates = [os.path.join(here, "deskdive-perceive.py"),
+                      os.path.expanduser("~/.local/bin/deskdive-perceive")]
+        module = next((c for c in candidates if os.path.exists(c)), None)
+        if not module:
+            raise SystemExit("deskdive-perceive module not found next to "
+                             "deskdive-tool or in ~/.local/bin")
+        args = sys.argv[2:] if cmd == "perceive" else [cmd] + sys.argv[2:]
+        proc = subprocess.run([sys.executable, module] + args)
+        raise SystemExit(proc.returncode)
     # Semantic AT-SPI channel: direct `deskdive a11y`, no brain, no HUD typing.
     # Muse picks the element/mark; the toolkit performs the action.
     if cmd in ("find", "act-a11y", "marks", "apps", "windows", "tree"):
